@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Your LAN server runs on plain HTTP (http://192.168.1.35:8000), so cleartext
+  traffic needs to be allowed. Once you're using Cloudflare Tunnel for the
+  internet path, that connection will be HTTPS automatically - this config
+  only affects the LAN fallback.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
