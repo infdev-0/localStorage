@@ -21,17 +21,20 @@ class BackupStateStore(context: Context) {
 
     fun markBackedUp(path: String, lastModified: Long) {
         prefs.edit().putBoolean(signature(path, lastModified), true).apply()
+        BackupEvents.notifyChanged()
     }
 
     /** Called after "Delete from Cloud" - reverts the item back to Local-Only so it can be backed up again. */
     fun unmarkBackedUp(path: String, lastModified: Long) {
         prefs.edit().remove(signature(path, lastModified)).apply()
+        BackupEvents.notifyChanged()
     }
 
     /** Adds to the running total of bytes ever uploaded, for the sync status display. */
     fun addUploadedBytes(bytes: Long) {
         val current = prefs.getLong(KEY_TOTAL_BYTES, 0L)
         prefs.edit().putLong(KEY_TOTAL_BYTES, current + bytes).apply()
+        BackupEvents.notifyChanged()
     }
 
     fun getTotalUploadedBytes(): Long = prefs.getLong(KEY_TOTAL_BYTES, 0L)

@@ -1,9 +1,11 @@
 package com.infdev.storageclient.ui.screens
 
+import android.os.Environment
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,15 +29,27 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.infdev.storageclient.backup.BackupEvents
 import com.infdev.storageclient.backup.BackupStateStore
 import com.infdev.storageclient.data.FileRepository
+import com.infdev.storageclient.media.DirectoryChangeDetector
 import com.infdev.storageclient.media.LocalMediaItem
 import com.infdev.storageclient.media.MediaScanner
 import com.infdev.storageclient.media.ThumbnailCache
 import com.infdev.storageclient.media.openFileWithSystemPicker
 import com.infdev.storageclient.ui.components.PullToRefreshWrapper
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** Survives tab switches so re-entering Music shows instantly instead of re-scanning. */
+private object MusicCache {
+    var items: List<LocalMediaItem>? = null
+    var signature: Long = 0L
+}
+
+private fun musicRootFolder(): File = File(Environment.getExternalStorageDirectory(), "Music")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -46,25 +60,41 @@ fun MusicScreen(
     onRefresh: () -> Unit
 ) {
     val context = LocalContext.current
-    var items by remember { mutableStateOf<List<LocalMediaItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var refreshing by remember { mutableStateOf(false) }
+    var items by remember { mutableStateOf(MusicCache.items ?: emptyList()) }
+    var loading by remember { mutableStateOf(MusicCache.items == null) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var uploading by remember { mutableStateOf(false) }
-    var backupVersion by remember { mutableStateOf(0) } // bumps to force recomposition of "backed up" status after an action
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(refreshKey) {
-        if (refreshKey == 0) loading = true else refreshing = true
-        items = MediaScanner.scanMusicItems()
+    suspend fun reload(force: Boolean) {
+        if (!force) {
+            val newSignature = withContext(Dispatchers.IO) { DirectoryChangeDetector.computeSignature(listOf(musicRootFolder())) }
+            if (newSignature == MusicCache.signature && MusicCache.items != null) return
+            MusicCache.signature = newSignature
+        }
+        val scanned = withContext(Dispatchers.IO) { MediaScanner.scanMusicItems() }
+        if (force) {
+            MusicCache.signature = withContext(Dispatchers.IO) { DirectoryChangeDetector.computeSignature(listOf(musicRootFolder())) }
+        }
+        items = scanned
+        MusicCache.items = scanned
         loading = false
-        if (refreshing) {
-            delay(300)
-            refreshing = false
+    }
+
+    LaunchedEffect(Unit) {
+        if (MusicCache.items == null) {
+            loading = true
+            reload(force = true)
+        } else {
+            reload(force = false)
         }
     }
 
-    PullToRefreshWrapper(isRefreshing = refreshing, onRefresh = onRefresh) {
+    LaunchedEffect(refreshKey) {
+        if (refreshKey != 0) reload(force = false)
+    }
+
+    PullToRefreshWrapper(onRefresh = { reload(force = true) }) {
         Box(Modifier.fillMaxSize()) {
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -75,51 +105,52 @@ fun MusicScreen(
                 }
                 else -> LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
                     items(items, key = { it.file.absolutePath }) { item ->
-                        key(backupVersion) {
-                            val backedUp = backupStateStore.isBackedUp(item.file.absolutePath, item.lastModified)
-                            val isSelected = selected.contains(item.file.absolutePath)
-                            val inSelectionMode = selected.isNotEmpty()
+                        val backupVersion by BackupEvents.version.collectAsState()
+                        val backedUp = remember(item, backupVersion) {
+                            backupStateStore.isBackedUp(item.file.absolutePath, item.lastModified)
+                        }
+                        val isSelected = selected.contains(item.file.absolutePath)
+                        val inSelectionMode = selected.isNotEmpty()
 
-                            ListItem(
-                                headlineContent = { Text(item.name) },
-                                supportingContent = { Text(if (backedUp) "Already Backed Up" else "Not backed up") },
-                                leadingContent = { AlbumArtThumbnail(item = item) },
-                                trailingContent = {
+                        ListItem(
+                            headlineContent = { Text(item.name) },
+                            supportingContent = { Text(if (backedUp) "Already Backed Up" else "Not backed up") },
+                            leadingContent = { AlbumArtThumbnail(item = item) },
+                            trailingContent = {
+                                if (inSelectionMode) {
+                                    Icon(
+                                        if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (isSelected) MaterialTheme.colorScheme.onBackground
+                                               else MaterialTheme.colorScheme.outline
+                                    )
+                                } else {
+                                    FileItemMenu(
+                                        item = item,
+                                        backedUp = backedUp,
+                                        remoteFolder = "Music",
+                                        fileRepository = fileRepository,
+                                        backupStateStore = backupStateStore,
+                                        onChanged = { }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.combinedClickable(
+                                onClick = {
                                     if (inSelectionMode) {
-                                        Icon(
-                                            if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                            contentDescription = null,
-                                            tint = if (isSelected) MaterialTheme.colorScheme.onBackground
-                                                   else MaterialTheme.colorScheme.outline
-                                        )
-                                    } else {
-                                        FileItemMenu(
-                                            item = item,
-                                            backedUp = backedUp,
-                                            remoteFolder = "Music",
-                                            fileRepository = fileRepository,
-                                            backupStateStore = backupStateStore,
-                                            onChanged = { backupVersion++ }
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.combinedClickable(
-                                    onClick = {
-                                        if (inSelectionMode) {
-                                            selected = if (isSelected) selected - item.file.absolutePath
-                                                       else selected + item.file.absolutePath
-                                        } else {
-                                            openFileWithSystemPicker(context, item)
-                                        }
-                                    },
-                                    onLongClick = {
                                         selected = if (isSelected) selected - item.file.absolutePath
                                                    else selected + item.file.absolutePath
+                                    } else {
+                                        openFileWithSystemPicker(context, item)
                                     }
-                                )
+                                },
+                                onLongClick = {
+                                    selected = if (isSelected) selected - item.file.absolutePath
+                                               else selected + item.file.absolutePath
+                                }
                             )
-                            Divider(color = MaterialTheme.colorScheme.outline)
-                        }
+                        )
+                        Divider(color = MaterialTheme.colorScheme.outline)
                     }
                 }
             }
@@ -149,8 +180,6 @@ fun MusicScreen(
                             }
                             uploading = false
                             selected = emptySet()
-                            backupVersion++
-                            onRefresh()
                         }
                     }
                     BatchActionIcon(Icons.Default.PhoneAndroid, "Delete from Phone", uploading) {
@@ -161,7 +190,7 @@ fun MusicScreen(
                             }
                             uploading = false
                             selected = emptySet()
-                            onRefresh()
+                            reload(force = false)
                         }
                     }
                     BatchActionIcon(Icons.Default.CloudOff, "Delete from Cloud", uploading) {
@@ -173,8 +202,6 @@ fun MusicScreen(
                             }
                             uploading = false
                             selected = emptySet()
-                            backupVersion++
-                            onRefresh()
                         }
                     }
                     BatchActionIcon(Icons.Default.DeleteForever, "Delete Permanently", uploading) {
@@ -186,7 +213,7 @@ fun MusicScreen(
                             }
                             uploading = false
                             selected = emptySet()
-                            onRefresh()
+                            reload(force = false)
                         }
                     }
                 }
@@ -235,7 +262,8 @@ fun BatchActionIcon(
 /**
  * Per-item three-dot menu shared by Music and Documents: Back Up (hidden if
  * already synced), Delete from Phone (disabled until synced), Delete from
- * Cloud, Delete Permanently.
+ * Cloud, Delete Permanently. BackupStateStore firing BackupEvents means
+ * callers no longer need to manually force a refresh after these actions.
  */
 @Composable
 fun FileItemMenu(
@@ -272,7 +300,7 @@ fun FileItemMenu(
         }
         DropdownMenuItem(
             text = { Text("Delete from Phone Storage") },
-            enabled = backedUp, // waiting for sync until the cloud copy is confirmed
+            enabled = backedUp,
             onClick = {
                 expanded = false
                 item.file.delete()

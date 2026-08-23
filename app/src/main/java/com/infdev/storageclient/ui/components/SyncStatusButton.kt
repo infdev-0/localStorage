@@ -8,10 +8,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.*
@@ -21,6 +21,9 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.work.WorkInfo
+import com.infdev.storageclient.backup.BackgroundSyncService
+import com.infdev.storageclient.backup.BackupEngine
+import com.infdev.storageclient.backup.BackupEvents
 import com.infdev.storageclient.backup.BackupPreferences
 import com.infdev.storageclient.backup.BackupStateStore
 import com.infdev.storageclient.backup.GalleryBackupWorker
@@ -31,9 +34,11 @@ import kotlinx.coroutines.withContext
 
 /**
  * Top-right cloud icon reflecting live backup state: spinning arrows while a
- * backup pass is actually running, a checkmark once everything's synced, and
+ * backup pass is actually running (from either the continuous service or
+ * the periodic fallback worker), a checkmark once everything's synced, and
  * a paused/warning glyph when offline or manually paused. Tapping it opens
- * the full sync status sheet with progress, totals, and Pause/Resume.
+ * the full sync status sheet with progress, totals, Pause/Resume, and
+ * folder-exclusion management.
  */
 @Composable
 fun SyncStatusButton(backupStateStore: BackupStateStore, connectionType: ConnectionType?) {
@@ -44,7 +49,8 @@ fun SyncStatusButton(backupStateStore: BackupStateStore, connectionType: Connect
 
     val workInfos by GalleryBackupWorker.observeWorkState(context)
         .collectAsState(initial = emptyList())
-    val isRunning = workInfos.any { it.state == WorkInfo.State.RUNNING }
+    val engineRunning by BackupEngine.isRunning.collectAsState()
+    val isRunning = engineRunning || workInfos.any { it.state == WorkInfo.State.RUNNING }
     val isOffline = connectionType == ConnectionType.OFFLINE
 
     val infiniteTransition = rememberInfiniteTransition(label = "sync-spin")
@@ -77,6 +83,9 @@ fun SyncStatusButton(backupStateStore: BackupStateStore, connectionType: Connect
             onPausedChange = {
                 paused = it
                 preferences.setPaused(it)
+                // Nudge the running service to reflect the change within seconds
+                // instead of waiting for its next idle-interval tick.
+                BackgroundSyncService.wake(context)
                 if (!it) GalleryBackupWorker.runNow(context)
             },
             onDismiss = { showSheet = false }
@@ -96,8 +105,14 @@ private fun SyncStatusSheet(
     var pendingCount by remember { mutableStateOf<Int?>(null) }
     var totalCount by remember { mutableStateOf(0) }
     var totalUploadedBytes by remember { mutableStateOf(0L) }
+    var showExcludedFolders by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    // Re-checks whenever anything backs up/unbacks-up anywhere in the app
+    // (this sheet open or not), so the numbers here are always current
+    // without needing to close and reopen the sheet.
+    val backupVersion by BackupEvents.version.collectAsState()
+
+    LaunchedEffect(backupVersion) {
         withContext(Dispatchers.IO) {
             val items = MediaScanner.scanGalleryItems()
             val pending = items.count { !backupStateStore.isBackedUp(it.file.absolutePath, it.lastModified) }
@@ -166,8 +181,23 @@ private fun SyncStatusSheet(
                 Text(if (paused) "Resume Backup" else "Pause Backup")
             }
 
+            Spacer(Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = { showExcludedFolders = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Exclude folders from backup")
+            }
+
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (showExcludedFolders) {
+        ExcludedFoldersSheet(onDismiss = { showExcludedFolders = false })
     }
 }
 

@@ -40,6 +40,10 @@ object GalleryMerger {
 
     private const val MAX_DEPTH = 6
 
+    /** Public entry point for anything that needs the raw recursive remote file list (e.g. duplicate-check on backup). */
+    suspend fun listRemoteFilesRecursivePublic(fileRepository: FileRepository, path: String): List<FileEntry> =
+        listRemoteFilesRecursive(fileRepository, path, depth = 0)
+
     suspend fun buildMergedList(
         localItems: List<LocalMediaItem>,
         fileRepository: FileRepository

@@ -70,14 +70,14 @@ fun ManageScreen(
     }
 
     LaunchedEffect(refreshKey) {
+        // Manage lists REMOTE server folders - there's no cheap local-only
+        // signature check possible (unlike Gallery/Music/Documents), so
+        // unlike those tabs, switching to Manage does NOT trigger a network
+        // call here. Reloading only happens on initial mount, folder
+        // navigation, or an explicit manual pull-to-refresh - this is what
+        // keeps tab switching fast.
         if (refreshKey == 0) {
             loadFresh("")
-        } else {
-            refreshing = true
-            val result = fileRepository.listFiles(currentPath)
-            result.onSuccess { entries = it }
-            refreshing = false
-            delay(150)
         }
     }
 
@@ -204,7 +204,7 @@ fun ManageScreen(
             }
         }
     ) { padding ->
-        PullToRefreshWrapper(isRefreshing = refreshing, onRefresh = onRefresh) {
+        PullToRefreshWrapper(onRefresh = { val r = fileRepository.listFiles(currentPath); r.onSuccess { entries = it } }) {
             Column(modifier = Modifier.padding(padding).fillMaxSize()) {
 
                 if (currentPath.isNotEmpty()) {

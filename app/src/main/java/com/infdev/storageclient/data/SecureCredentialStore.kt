@@ -53,6 +53,18 @@ class SecureCredentialStore(context: Context) {
         prefs.edit().putString(KEY_REMOTE_URL, url).apply()
     }
 
+    fun updateApiKey(apiKey: String) {
+        prefs.edit().putString(KEY_API_KEY, apiKey).apply()
+    }
+
+    fun updateLoginCode(loginCode: String) {
+        prefs.edit().putString(KEY_LOGIN_CODE, loginCode).apply()
+    }
+
+    fun updateLanBaseUrl(url: String) {
+        prefs.edit().putString(KEY_LAN_URL, url).apply()
+    }
+
     fun clear() {
         prefs.edit().clear().apply()
     }

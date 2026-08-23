@@ -14,25 +14,29 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 
 /**
  * Wraps any scrollable content (LazyColumn, LazyVerticalGrid, etc.) with a
- * browser-style swipe-down-to-refresh spinner. Used across Gallery, Music,
- * Documents, and Manage so pulling down re-scans/re-lists that tab.
+ * browser-style swipe-down-to-refresh spinner. The spinner is driven
+ * PURELY by the drag gesture itself (state.isRefreshing flips true only
+ * when the user actually pulls past the threshold) - it is deliberately
+ * NOT wired to any external "is this screen loading" boolean, because
+ * that was previously causing the spinner to appear during silent
+ * background/tab-switch refreshes too, which should be invisible.
+ *
+ * onRefresh is a suspend function so the spinner stays visible for the
+ * actual duration of the refresh (state.endRefresh() is only called once
+ * onRefresh completes), rather than disappearing instantly.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PullToRefreshWrapper(
-    isRefreshing: Boolean,
-    onRefresh: () -> Unit,
+    onRefresh: suspend () -> Unit,
     content: @Composable () -> Unit
 ) {
     val state = rememberPullToRefreshState()
 
-    LaunchedEffect(isRefreshing) {
-        if (isRefreshing) state.startRefresh() else state.endRefresh()
-    }
-
     if (state.isRefreshing) {
         LaunchedEffect(true) {
             onRefresh()
+            state.endRefresh()
         }
     }
 

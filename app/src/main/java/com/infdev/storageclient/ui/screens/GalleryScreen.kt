@@ -41,9 +41,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.infdev.storageclient.backup.BackupEvents
 import com.infdev.storageclient.backup.BackupStateStore
-import com.infdev.storageclient.data.FileRepository
 import com.infdev.storageclient.media.DownloadHelper
+import com.infdev.storageclient.data.FileRepository
+import com.infdev.storageclient.media.DirectoryChangeDetector
 import com.infdev.storageclient.media.GalleryDisplayItem
 import com.infdev.storageclient.media.GalleryMerger
 import com.infdev.storageclient.media.LocalMediaItem
@@ -51,8 +53,9 @@ import com.infdev.storageclient.media.MediaKind
 import com.infdev.storageclient.media.MediaScanner
 import com.infdev.storageclient.media.ThumbnailCache
 import com.infdev.storageclient.ui.components.PullToRefreshWrapper
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -61,6 +64,22 @@ import java.util.Locale
 private sealed class GalleryRow {
     data class Header(val label: String) : GalleryRow()
     data class Media(val display: GalleryDisplayItem) : GalleryRow()
+}
+
+/**
+ * Survives tab switches (unlike remembered Composable state, which can be
+ * disposed when a HorizontalPager page scrolls out of the composed range).
+ * Holding the last-known list and directory signature here is what lets
+ * switching back to Gallery show instantly instead of re-scanning.
+ */
+private object GalleryCache {
+    var items: List<GalleryDisplayItem>? = null
+    var localSignature: Long = 0L
+}
+
+private fun galleryRootFolders(): List<File> {
+    val root = Environment.getExternalStorageDirectory()
+    return listOf(File(root, "DCIM"), File(root, "Pictures"), File(root, "Movies"))
 }
 
 private fun remotePathFor(item: LocalMediaItem): String {
@@ -72,9 +91,15 @@ private fun remotePathFor(item: LocalMediaItem): String {
 /**
  * Google-Photos-style grid of photos/videos, merging local on-device files
  * with anything backed up to the server and since removed from the phone
- * (shown as Cloud-Only). Grouped under date section headers, with a
- * draggable fast-scroll slider on the right for quickly jumping through a
- * large library. Long-press enters multi-select for batch actions.
+ * (Cloud-Only). Grouped under date headers, with a draggable fast-scroll
+ * slider. Long-press enters multi-select for batch actions.
+ *
+ * Performance design: switching to this tab does a cheap directory-mtime
+ * signature check (no file classification, no network calls) and only
+ * does a real rescan if something actually changed on disk. The more
+ * expensive cloud-only merge (which needs a recursive remote listing) only
+ * runs on manual pull-to-refresh or the very first load, not on every tab
+ * switch - this is what removes the switching lag.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -87,9 +112,8 @@ fun GalleryScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var displayItems by remember { mutableStateOf<List<GalleryDisplayItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var refreshing by remember { mutableStateOf(false) }
+    var displayItems by remember { mutableStateOf(GalleryCache.items ?: emptyList()) }
+    var loading by remember { mutableStateOf(GalleryCache.items == null) }
     var openedItem by remember { mutableStateOf<GalleryDisplayItem?>(null) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var busy by remember { mutableStateOf(false) }
@@ -99,19 +123,47 @@ fun GalleryScreen(
         is GalleryDisplayItem.CloudOnly -> display.remotePath
     }
 
-    suspend fun load() {
-        val localItems = MediaScanner.scanGalleryItems()
-        displayItems = GalleryMerger.buildMergedList(localItems, fileRepository)
+    suspend fun reload(force: Boolean) {
+        if (!force) {
+            val newSignature = withContext(Dispatchers.IO) { DirectoryChangeDetector.computeSignature(galleryRootFolders()) }
+            if (newSignature == GalleryCache.localSignature && GalleryCache.items != null) {
+                return // nothing changed on disk - skip the expensive rescan entirely
+            }
+            GalleryCache.localSignature = newSignature
+        }
+
+        val localItems = withContext(Dispatchers.IO) { MediaScanner.scanGalleryItems() }
+
+        val merged = if (force) {
+            // Manual pull (or first-ever load): worth the recursive remote
+            // listing to catch Cloud-Only files too.
+            GalleryMerger.buildMergedList(localItems, fileRepository)
+        } else {
+            // Silent local-change check: keep previously known Cloud-Only
+            // entries as-is rather than re-fetching the remote listing.
+            val previousCloudOnly = (GalleryCache.items ?: emptyList()).filterIsInstance<GalleryDisplayItem.CloudOnly>()
+            localItems.map { GalleryDisplayItem.Local(it) } + previousCloudOnly
+        }
+
+        if (force) {
+            GalleryCache.localSignature = withContext(Dispatchers.IO) { DirectoryChangeDetector.computeSignature(galleryRootFolders()) }
+        }
+        displayItems = merged
+        GalleryCache.items = merged
+        loading = false
+    }
+
+    LaunchedEffect(Unit) {
+        if (GalleryCache.items == null) {
+            loading = true
+            reload(force = true)
+        } else {
+            reload(force = false) // instant display from cache, cheap check in background
+        }
     }
 
     LaunchedEffect(refreshKey) {
-        if (refreshKey == 0) loading = true else refreshing = true
-        load()
-        loading = false
-        if (refreshing) {
-            delay(300)
-            refreshing = false
-        }
+        if (refreshKey != 0) reload(force = false) // tab-switch quick sync: cheap check only, no spinner, no network
     }
 
     val dateFormat = remember { SimpleDateFormat("d MMM", Locale.getDefault()) }
@@ -128,7 +180,7 @@ fun GalleryScreen(
     val gridState = rememberLazyGridState()
 
     Box(Modifier.fillMaxSize()) {
-        PullToRefreshWrapper(isRefreshing = refreshing, onRefresh = onRefresh) {
+        PullToRefreshWrapper(onRefresh = { reload(force = true) }) {
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.onBackground)
@@ -185,7 +237,6 @@ fun GalleryScreen(
             FastScrollSlider(
                 rows = rows,
                 gridState = gridState,
-                dateFormat = dateFormat,
                 modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp)
             )
         }
@@ -220,7 +271,6 @@ fun GalleryScreen(
                         }
                         busy = false
                         selected = emptySet()
-                        onRefresh()
                     }
                 }
                 GalleryBatchAction(icon = Icons.Default.PhoneAndroid, label = "Delete from Phone", busy = busy) {
@@ -234,7 +284,7 @@ fun GalleryScreen(
                         }
                         busy = false
                         selected = emptySet()
-                        onRefresh()
+                        reload(force = false)
                     }
                 }
                 GalleryBatchAction(icon = Icons.Default.CloudOff, label = "Delete from Cloud", busy = busy) {
@@ -249,7 +299,6 @@ fun GalleryScreen(
                         }
                         busy = false
                         selected = emptySet()
-                        onRefresh()
                     }
                 }
                 GalleryBatchAction(icon = Icons.Default.DeleteForever, label = "Delete Permanently", busy = busy) {
@@ -262,7 +311,7 @@ fun GalleryScreen(
                         }
                         busy = false
                         selected = emptySet()
-                        onRefresh()
+                        reload(force = false)
                     }
                 }
             }
@@ -277,20 +326,19 @@ fun GalleryScreen(
                 fileRepository = fileRepository,
                 remotePath = remotePathFor(display.item),
                 onDismiss = { openedItem = null },
-                onDeleted = { onRefresh() }
+                onDeleted = { scope.launch { reload(force = false) } }
             )
             is GalleryDisplayItem.CloudOnly -> CloudOnlyViewer(
                 display = display,
                 fileRepository = fileRepository,
                 backupStateStore = backupStateStore,
                 onDismiss = { openedItem = null },
-                onDownloaded = { onRefresh() }
+                onDownloaded = { scope.launch { reload(force = false) } }
             )
         }
     }
 }
 
-/** Fullscreen placeholder for a Cloud-Only item - no local bytes to show yet, so it offers a Download action first. */
 @Composable
 private fun CloudOnlyViewer(
     display: GalleryDisplayItem.CloudOnly,
@@ -383,7 +431,13 @@ private fun GalleryThumbnail(
     var thumbnailFile by remember(display) { mutableStateOf<java.io.File?>(null) }
 
     val isLocal = display is GalleryDisplayItem.Local
-    val backedUp = remember(display) {
+
+    // Reacts to BackupEvents so the checkmark appears the instant a file
+    // finishes uploading (from the foreground app, the worker, or the
+    // background service) - no rescan, no tab switch needed, just a cheap
+    // SharedPreferences read triggered by the shared event bus ticking.
+    val backupVersion by BackupEvents.version.collectAsState()
+    val backedUp = remember(display, backupVersion) {
         when (display) {
             is GalleryDisplayItem.Local -> backupStateStore.isBackedUp(display.item.file.absolutePath, display.item.lastModified)
             is GalleryDisplayItem.CloudOnly -> true
@@ -432,8 +486,6 @@ private fun GalleryThumbnail(
                 }
             }
 
-            // Phone-storage icon (left) + sync tick (right), bottom-end corner -
-            // Phone icon only shows for on-device items, per spec.
             Row(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -476,17 +528,10 @@ private fun GalleryThumbnail(
     }
 }
 
-/**
- * Draggable vertical scrollbar on the right edge of the grid. Dragging jumps
- * the grid to the proportional row and shows a floating date badge that
- * updates live as you drag - lets you fly through a large library instead
- * of endlessly flinging the list.
- */
 @Composable
 private fun FastScrollSlider(
     rows: List<GalleryRow>,
     gridState: LazyGridState,
-    dateFormat: SimpleDateFormat,
     modifier: Modifier = Modifier
 ) {
     var dragging by remember { mutableStateOf(false) }

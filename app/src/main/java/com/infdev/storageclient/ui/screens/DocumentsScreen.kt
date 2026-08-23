@@ -1,5 +1,6 @@
 package com.infdev.storageclient.ui.screens
 
+import android.os.Environment
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -25,14 +26,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.infdev.storageclient.backup.BackupEvents
 import com.infdev.storageclient.backup.BackupStateStore
 import com.infdev.storageclient.data.FileRepository
+import com.infdev.storageclient.media.DirectoryChangeDetector
 import com.infdev.storageclient.media.LocalMediaItem
 import com.infdev.storageclient.media.MediaScanner
 import com.infdev.storageclient.media.openFileWithSystemPicker
 import com.infdev.storageclient.ui.components.PullToRefreshWrapper
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private object DocumentsCache {
+    var items: List<LocalMediaItem>? = null
+    var signature: Long = 0L
+}
+
+private fun documentsRootFolder(): File = File(Environment.getExternalStorageDirectory(), "Documents")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -43,25 +55,41 @@ fun DocumentsScreen(
     onRefresh: () -> Unit
 ) {
     val context = LocalContext.current
-    var items by remember { mutableStateOf<List<LocalMediaItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var refreshing by remember { mutableStateOf(false) }
+    var items by remember { mutableStateOf(DocumentsCache.items ?: emptyList()) }
+    var loading by remember { mutableStateOf(DocumentsCache.items == null) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var uploading by remember { mutableStateOf(false) }
-    var backupVersion by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(refreshKey) {
-        if (refreshKey == 0) loading = true else refreshing = true
-        items = MediaScanner.scanDocumentItems()
+    suspend fun reload(force: Boolean) {
+        if (!force) {
+            val newSignature = withContext(Dispatchers.IO) { DirectoryChangeDetector.computeSignature(listOf(documentsRootFolder())) }
+            if (newSignature == DocumentsCache.signature && DocumentsCache.items != null) return
+            DocumentsCache.signature = newSignature
+        }
+        val scanned = withContext(Dispatchers.IO) { MediaScanner.scanDocumentItems() }
+        if (force) {
+            DocumentsCache.signature = withContext(Dispatchers.IO) { DirectoryChangeDetector.computeSignature(listOf(documentsRootFolder())) }
+        }
+        items = scanned
+        DocumentsCache.items = scanned
         loading = false
-        if (refreshing) {
-            delay(300)
-            refreshing = false
+    }
+
+    LaunchedEffect(Unit) {
+        if (DocumentsCache.items == null) {
+            loading = true
+            reload(force = true)
+        } else {
+            reload(force = false)
         }
     }
 
-    PullToRefreshWrapper(isRefreshing = refreshing, onRefresh = onRefresh) {
+    LaunchedEffect(refreshKey) {
+        if (refreshKey != 0) reload(force = false)
+    }
+
+    PullToRefreshWrapper(onRefresh = { reload(force = true) }) {
         Box(Modifier.fillMaxSize()) {
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -72,51 +100,52 @@ fun DocumentsScreen(
                 }
                 else -> LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
                     items(items, key = { it.file.absolutePath }) { item ->
-                        key(backupVersion) {
-                            val backedUp = backupStateStore.isBackedUp(item.file.absolutePath, item.lastModified)
-                            val isSelected = selected.contains(item.file.absolutePath)
-                            val inSelectionMode = selected.isNotEmpty()
+                        val backupVersion by BackupEvents.version.collectAsState()
+                        val backedUp = remember(item, backupVersion) {
+                            backupStateStore.isBackedUp(item.file.absolutePath, item.lastModified)
+                        }
+                        val isSelected = selected.contains(item.file.absolutePath)
+                        val inSelectionMode = selected.isNotEmpty()
 
-                            ListItem(
-                                headlineContent = { Text(item.name) },
-                                supportingContent = { Text(if (backedUp) "Already Backed Up" else "Not backed up") },
-                                leadingContent = { Icon(Icons.Default.Description, contentDescription = null) },
-                                trailingContent = {
+                        ListItem(
+                            headlineContent = { Text(item.name) },
+                            supportingContent = { Text(if (backedUp) "Already Backed Up" else "Not backed up") },
+                            leadingContent = { Icon(Icons.Default.Description, contentDescription = null) },
+                            trailingContent = {
+                                if (inSelectionMode) {
+                                    Icon(
+                                        if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (isSelected) MaterialTheme.colorScheme.onBackground
+                                               else MaterialTheme.colorScheme.outline
+                                    )
+                                } else {
+                                    FileItemMenu(
+                                        item = item,
+                                        backedUp = backedUp,
+                                        remoteFolder = "Documents",
+                                        fileRepository = fileRepository,
+                                        backupStateStore = backupStateStore,
+                                        onChanged = { }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.combinedClickable(
+                                onClick = {
                                     if (inSelectionMode) {
-                                        Icon(
-                                            if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                            contentDescription = null,
-                                            tint = if (isSelected) MaterialTheme.colorScheme.onBackground
-                                                   else MaterialTheme.colorScheme.outline
-                                        )
-                                    } else {
-                                        FileItemMenu(
-                                            item = item,
-                                            backedUp = backedUp,
-                                            remoteFolder = "Documents",
-                                            fileRepository = fileRepository,
-                                            backupStateStore = backupStateStore,
-                                            onChanged = { backupVersion++ }
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.combinedClickable(
-                                    onClick = {
-                                        if (inSelectionMode) {
-                                            selected = if (isSelected) selected - item.file.absolutePath
-                                                       else selected + item.file.absolutePath
-                                        } else {
-                                            openFileWithSystemPicker(context, item)
-                                        }
-                                    },
-                                    onLongClick = {
                                         selected = if (isSelected) selected - item.file.absolutePath
                                                    else selected + item.file.absolutePath
+                                    } else {
+                                        openFileWithSystemPicker(context, item)
                                     }
-                                )
+                                },
+                                onLongClick = {
+                                    selected = if (isSelected) selected - item.file.absolutePath
+                                               else selected + item.file.absolutePath
+                                }
                             )
-                            Divider(color = MaterialTheme.colorScheme.outline)
-                        }
+                        )
+                        Divider(color = MaterialTheme.colorScheme.outline)
                     }
                 }
             }
@@ -146,8 +175,6 @@ fun DocumentsScreen(
                             }
                             uploading = false
                             selected = emptySet()
-                            backupVersion++
-                            onRefresh()
                         }
                     }
                     BatchActionIcon(Icons.Default.PhoneAndroid, "Delete from Phone", uploading) {
@@ -158,7 +185,7 @@ fun DocumentsScreen(
                             }
                             uploading = false
                             selected = emptySet()
-                            onRefresh()
+                            reload(force = false)
                         }
                     }
                     BatchActionIcon(Icons.Default.CloudOff, "Delete from Cloud", uploading) {
@@ -170,8 +197,6 @@ fun DocumentsScreen(
                             }
                             uploading = false
                             selected = emptySet()
-                            backupVersion++
-                            onRefresh()
                         }
                     }
                     BatchActionIcon(Icons.Default.DeleteForever, "Delete Permanently", uploading) {
@@ -183,7 +208,7 @@ fun DocumentsScreen(
                             }
                             uploading = false
                             selected = emptySet()
-                            onRefresh()
+                            reload(force = false)
                         }
                     }
                 }

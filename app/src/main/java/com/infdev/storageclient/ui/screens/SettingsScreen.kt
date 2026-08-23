@@ -2,43 +2,44 @@ package com.infdev.storageclient.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.infdev.storageclient.backup.BackupMode
 import com.infdev.storageclient.backup.BackupPreferences
 import com.infdev.storageclient.backup.GalleryBackupWorker
+import com.infdev.storageclient.data.SecureCredentialStore
 
 const val APP_BUILD_VERSION = "test_2.0.1-beta"
 
 @Composable
-fun SettingsScreen(
-    currentDomain: String,
-    onApplyDomain: (String) -> Unit
-) {
+fun SettingsScreen(credentialStore: SecureCredentialStore) {
     val context = LocalContext.current
     val preferences = remember { BackupPreferences(context) }
     var mode by remember { mutableStateOf(preferences.getMode()) }
 
-    var domain by remember { mutableStateOf(currentDomain) }
-    var justApplied by remember { mutableStateOf(false) }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text("Build version", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
         Text(APP_BUILD_VERSION, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-        Spacer(modifier = Modifier.height(16.dp))
-        Divider(color = MaterialTheme.colorScheme.outline)
-        Spacer(modifier = Modifier.height(16.dp))
+        SectionDivider()
 
         Text("Network rules", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
         Text(
@@ -48,80 +49,68 @@ fun SettingsScreen(
         )
         Spacer(modifier = Modifier.height(4.dp))
 
-        NetworkRuleOption(
-            label = "Backup Only on Wi-Fi",
-            selected = mode == BackupMode.WIFI_ONLY,
-            onSelect = {
-                mode = BackupMode.WIFI_ONLY
-                preferences.setMode(BackupMode.WIFI_ONLY)
-                GalleryBackupWorker.schedule(context)
-            }
-        )
-        NetworkRuleOption(
-            label = "Backup Only on Cellular",
-            selected = mode == BackupMode.CELLULAR_ONLY,
-            onSelect = {
-                mode = BackupMode.CELLULAR_ONLY
-                preferences.setMode(BackupMode.CELLULAR_ONLY)
-                GalleryBackupWorker.schedule(context)
-            }
-        )
-        NetworkRuleOption(
-            label = "Backup on Both",
-            selected = mode == BackupMode.BOTH,
-            onSelect = {
-                mode = BackupMode.BOTH
-                preferences.setMode(BackupMode.BOTH)
-                GalleryBackupWorker.schedule(context)
-            }
-        )
+        NetworkRuleOption("Backup Only on Wi-Fi", mode == BackupMode.WIFI_ONLY) {
+            mode = BackupMode.WIFI_ONLY
+            preferences.setMode(BackupMode.WIFI_ONLY)
+            GalleryBackupWorker.schedule(context)
+        }
+        NetworkRuleOption("Backup Only on Cellular", mode == BackupMode.CELLULAR_ONLY) {
+            mode = BackupMode.CELLULAR_ONLY
+            preferences.setMode(BackupMode.CELLULAR_ONLY)
+            GalleryBackupWorker.schedule(context)
+        }
+        NetworkRuleOption("Backup on Both", mode == BackupMode.BOTH) {
+            mode = BackupMode.BOTH
+            preferences.setMode(BackupMode.BOTH)
+            GalleryBackupWorker.schedule(context)
+        }
 
-        Spacer(modifier = Modifier.height(16.dp))
-        Divider(color = MaterialTheme.colorScheme.outline)
-        Spacer(modifier = Modifier.height(16.dp))
+        SectionDivider()
 
-        Text("Server domain", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+        Text("Login details", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
         Text(
-            "Used automatically whenever the app can't reach your server over local WiFi, e.g. storage.infdev.me",
+            "Change these if you re-pair the server or move it to a new address.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-
         Spacer(modifier = Modifier.height(8.dp))
 
-        OutlinedTextField(
-            value = domain,
-            onValueChange = { domain = it; justApplied = false },
-            label = { Text("Domain or URL") },
-            placeholder = { Text("storage.infdev.me") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
+        CredentialEditorField(
+            label = "API key",
+            initialValue = credentialStore.getApiKey().orEmpty(),
+            sensitive = true,
+            onSave = { credentialStore.updateApiKey(it) }
+        )
+        CredentialEditorField(
+            label = "Login code (PIN)",
+            initialValue = credentialStore.getLoginCode().orEmpty(),
+            sensitive = true,
+            onSave = { credentialStore.updateLoginCode(it) }
+        )
+        CredentialEditorField(
+            label = "LAN URL",
+            initialValue = credentialStore.getLanBaseUrl().orEmpty(),
+            sensitive = false,
+            placeholder = "http://192.168.1.35:8000",
+            onSave = { credentialStore.updateLanBaseUrl(it) }
+        )
+        CredentialEditorField(
+            label = "Internet URL (domain / tunnel)",
+            initialValue = credentialStore.getRemoteBaseUrl().orEmpty(),
+            sensitive = false,
+            placeholder = "https://storage.infdev.me",
+            onSave = { credentialStore.updateRemoteUrl(normalizeDomainInput(it)) }
         )
 
         Spacer(modifier = Modifier.height(8.dp))
-
-        Button(
-            onClick = {
-                val normalized = normalizeDomainInput(domain.trim())
-                onApplyDomain(normalized)
-                domain = normalized
-                justApplied = true
-            },
-            enabled = domain.isNotBlank(),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Apply")
-        }
-
-        if (justApplied) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                "Saved. The app will use this whenever you're off local WiFi.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
     }
+}
+
+@Composable
+private fun SectionDivider() {
+    Spacer(modifier = Modifier.height(16.dp))
+    Divider(color = MaterialTheme.colorScheme.outline)
+    Spacer(modifier = Modifier.height(16.dp))
 }
 
 @Composable
@@ -145,7 +134,63 @@ private fun NetworkRuleOption(label: String, selected: Boolean, onSelect: () -> 
     }
 }
 
+/**
+ * A single editable credential field: hidden behind dots by default for
+ * sensitive values (API key, login code), with an eye icon to reveal it
+ * temporarily, plus its own Save button so each field commits
+ * independently without needing one big form-wide save action.
+ */
+@Composable
+private fun CredentialEditorField(
+    label: String,
+    initialValue: String,
+    sensitive: Boolean,
+    placeholder: String? = null,
+    onSave: (String) -> Unit
+) {
+    var value by remember { mutableStateOf(initialValue) }
+    var visible by remember { mutableStateOf(!sensitive) }
+    var justSaved by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { value = it; justSaved = false },
+            label = { Text(label) },
+            placeholder = placeholder?.let { { Text(it) } },
+            singleLine = true,
+            visualTransformation = if (sensitive && !visible) PasswordVisualTransformation() else VisualTransformation.None,
+            trailingIcon = {
+                if (sensitive) {
+                    IconButton(onClick = { visible = !visible }) {
+                        Icon(
+                            if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (visible) "Hide" else "Show"
+                        )
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+            TextButton(onClick = {
+                onSave(value.trim())
+                justSaved = true
+            }) { Text("Save") }
+            if (justSaved) {
+                Text(
+                    "Saved",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+            }
+        }
+    }
+}
+
 private fun normalizeDomainInput(input: String): String {
-    return if (input.startsWith("http://") || input.startsWith("https://")) input
-    else "https://$input"
+    val trimmed = input.trim()
+    return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed
+    else "https://$trimmed"
 }

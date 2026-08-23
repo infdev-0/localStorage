@@ -145,10 +145,7 @@ fun MainAppScaffold(
     ) { padding ->
         Box(modifier = Modifier.padding(padding).fillMaxSize()) {
             if (showSettings) {
-                SettingsScreen(
-                    currentDomain = credentialStore.getRemoteBaseUrl().orEmpty(),
-                    onApplyDomain = { credentialStore.updateRemoteUrl(it) }
-                )
+                SettingsScreen(credentialStore = credentialStore)
             } else {
                 // Horizontal swipe between tabs - the TabRow above stays in sync via pagerState.
                 HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->

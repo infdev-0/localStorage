@@ -103,6 +103,7 @@ class MainActivity : FragmentActivity() {
                 onSave = { apiKey, loginCode, lanUrl, remoteUrl ->
                     credentialStore.saveCredentials(apiKey, loginCode, lanUrl, remoteUrl)
                     GalleryBackupWorker.schedule(applicationContext)
+                    com.infdev.storageclient.backup.BackgroundSyncService.start(applicationContext)
                     screen = Screen.Locked
                 }
             )
@@ -120,7 +121,7 @@ class MainActivity : FragmentActivity() {
                                 loading = false
                                 result.onSuccess {
                                     GalleryBackupWorker.schedule(applicationContext)
-                                    GalleryBackupWorker.runNow(applicationContext)
+                                    com.infdev.storageclient.backup.BackgroundSyncService.start(applicationContext)
                                     screen = Screen.Browser
                                 }.onFailure {
                                     errorMessage = it.message ?: "Login failed"

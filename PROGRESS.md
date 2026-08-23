@@ -1,18 +1,22 @@
-# Build Progress Tracker
+# Build Progress Tracker (Round 3)
 
-Working through the remaining items in priority order. This file is updated
-after each item completes so work can resume exactly where it left off.
+## Carried over from interruption
+- [x] A. Background sync foreground service (silent notification) + boot receiver
+      + WorkManager foreground-promotion fallback
+- [x] B. Reactive backup-state icons via BackupEvents bus - wired into
+      BackupStateStore, SyncStatusButton's sheet, and Gallery/Music/Documents
+      per-item icons
+- [x] C. Cheap directory-signature check (DirectoryChangeDetector) so
+      Gallery/Music/Documents skip full rescans on tab switch when nothing
+      changed; Manage skips network calls entirely on tab switch (no cheap
+      remote-change check is possible, so it just doesn't auto-reload there)
+- [x] D. Pull-to-refresh spinner now purely gesture-driven (PullToRefreshWrapper
+      rewritten, no longer wired to any external "loading" boolean)
+- [x] E. Uninstall/reinstall duplicate-backup fix (BackupEngine checks
+      remote existence before uploading)
+- [x] F. Exclude folders from Gallery auto-backup (ExcludedFoldersStore +
+      FolderDiscovery + ExcludedFoldersSheet, wired into Cloud Status sheet)
+- [x] G. Settings tab: editable login credentials with eye-toggle hidden fields
+      (API key, login code, LAN URL, Internet URL - each with its own Save)
 
-- [x] 1. Manage tab thumbnails + cross-referencing cache with Gallery/Music
-- [x] 2. Cloud-Only files shown in Gallery (merge remote + local listings)
-- [x] 3. Fast-scroll slider with floating date badge in Gallery
-- [x] 4. Phone-storage icon on Gallery grid thumbnails (not just full-screen viewer)
-- [x] 5. Download-to-device wiring + download-complete notification
-- [x] 6. Tab-switch quick sync actually re-fetches each tab's listing
-- [x] 7. Optimistic UI for cut/copy/rename in Manage
-- [x] 8. Per-item quick actions in Gallery grid - resolved via existing long-press
-      multi-select (selecting a single item already surfaces the full batch
-      action bar), rather than adding a second, redundant per-thumbnail menu
-      pattern alongside it.
-
-## Status: ALL ITEMS COMPLETE
+## Status: ALL ITEMS COMPLETE - final consistency sweep done, packaging
