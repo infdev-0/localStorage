@@ -35,6 +35,16 @@ class BiometricAuthHelper(private val activity: FragmentActivity) {
         onError: (String) -> Unit,
     ) {
         try {
+            // Guard against calling into FragmentManager (which BiometricPrompt
+            // relies on internally) while the Activity is mid-lifecycle-transition -
+            // a known source of crashes that a plain try/catch around
+            // authenticate() alone doesn't always cover, since FragmentManager
+            // can throw from a posted transaction rather than synchronously here.
+            if (activity.isFinishing || activity.isDestroyed) {
+                onError("App is closing - try again.")
+                return
+            }
+
             val executor = ContextCompat.getMainExecutor(activity)
 
             val callback = object : BiometricPrompt.AuthenticationCallback() {
@@ -78,10 +88,13 @@ class BiometricAuthHelper(private val activity: FragmentActivity) {
             }
 
             prompt.authenticate(promptInfoBuilder.build())
-        } catch (e: Exception) {
-            // Never let a platform/OEM biometric quirk crash the app - surface
-            // it as a normal authentication failure instead.
-            onError(e.message ?: "Biometric authentication is unavailable on this device.")
+        } catch (t: Throwable) {
+            // Deliberately catches Throwable, not just Exception: a version
+            // mismatch between androidx.biometric and androidx.fragment can
+            // surface as a NoSuchMethodError/AbstractMethodError/LinkageError,
+            // which are Errors, not Exceptions - a narrower catch would miss
+            // them entirely and the app would still crash.
+            onError(t.message ?: "Biometric authentication is unavailable on this device.")
         }
     }
 
@@ -91,7 +104,7 @@ class BiometricAuthHelper(private val activity: FragmentActivity) {
                 val manager = BiometricManager.from(activity)
                 manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
                     BiometricManager.BIOMETRIC_SUCCESS
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 false
             }
         }

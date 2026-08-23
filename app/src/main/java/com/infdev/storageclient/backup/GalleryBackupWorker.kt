@@ -53,7 +53,7 @@ class GalleryBackupWorker(
                 result.hadFailure -> Result.retry()
                 else -> Result.success()
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // WorkManager generally catches exceptions from doWork() itself,
             // but being explicit here keeps behavior consistent and makes the
             // failure mode (retry) obvious rather than implicit.

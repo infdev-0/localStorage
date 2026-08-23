@@ -57,7 +57,7 @@ class BackgroundSyncService : Service() {
             createChannelIfNeeded()
             startForegroundCompat(buildNotification("Starting..."))
             scope.launch { runLoop() }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // If foreground promotion itself fails (rare OEM/platform edge case),
             // stop cleanly rather than crashing the whole app process - the
             // periodic WorkManager fallback still covers backup either way.
@@ -99,7 +99,7 @@ class BackgroundSyncService : Service() {
                     }
                     updateNotification(statusText)
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 // One bad pass (transient network error, unexpected file-system
                 // state, etc.) shouldn't kill the whole loop - just try again
                 // next tick.
@@ -173,7 +173,7 @@ class BackgroundSyncService : Service() {
             try {
                 val intent = Intent(context, BackgroundSyncService::class.java)
                 ContextCompat.startForegroundService(context, intent)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 // Foreground service start can be refused in rare background-execution
                 // edge cases even from otherwise-allowed contexts. GalleryBackupWorker's
                 // periodic run still covers backup in that case - just less immediately.
@@ -185,7 +185,7 @@ class BackgroundSyncService : Service() {
             try {
                 val intent = Intent(context, BackgroundSyncService::class.java).setAction(ACTION_WAKE)
                 ContextCompat.startForegroundService(context, intent)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 // Non-fatal - see start() above for why this can occasionally be refused.
             }
         }

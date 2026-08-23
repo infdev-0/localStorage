@@ -55,6 +55,25 @@
             android:foregroundServiceType="dataSync"
             android:exported="false" />
 
+        <!--
+          REQUIRED for GalleryBackupWorker's setForeground() call to work.
+          WorkManager routes CoroutineWorker.setForeground() through its own
+          internal SystemForegroundService, but that service's default
+          manifest entry (bundled inside the androidx.work library itself)
+          doesn't declare a foregroundServiceType. Android 14+ requires the
+          type passed to startForeground() to be a declared subset of what's
+          in the manifest for that exact service component - without this
+          override, calling setForeground() with FOREGROUND_SERVICE_TYPE_DATA_SYNC
+          throws IllegalArgumentException and crashes the whole app process.
+          tools:node="merge" tells the manifest merger to add this attribute
+          to the library's existing <service> entry rather than declaring a
+          conflicting duplicate.
+        -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
         <receiver
             android:name=".backup.BootReceiver"
             android:exported="true">
