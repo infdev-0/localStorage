@@ -42,14 +42,27 @@ private const val IDLE_CHECK_INTERVAL_MS = 60_000L // how often it checks for ne
 class BackgroundSyncService : Service() {
 
     private val job = SupervisorJob()
-    private val scope = CoroutineScope(job)
+    private val exceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ ->
+        // Any unhandled exception inside the sync loop stops here instead of
+        // crashing the app process - the periodic WorkManager fallback still
+        // covers backup, and the service will simply be restarted (START_STICKY)
+        // or on next app open.
+    }
+    private val scope = CoroutineScope(job + exceptionHandler)
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     override fun onCreate() {
         super.onCreate()
-        createChannelIfNeeded()
-        startForegroundCompat(buildNotification("Starting..."))
-        scope.launch { runLoop() }
+        try {
+            createChannelIfNeeded()
+            startForegroundCompat(buildNotification("Starting..."))
+            scope.launch { runLoop() }
+        } catch (e: Exception) {
+            // If foreground promotion itself fails (rare OEM/platform edge case),
+            // stop cleanly rather than crashing the whole app process - the
+            // periodic WorkManager fallback still covers backup either way.
+            stopSelf()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -68,22 +81,29 @@ class BackgroundSyncService : Service() {
 
     private suspend fun runLoop() {
         while (job.isActive) {
-            val preferences = BackupPreferences(applicationContext)
+            try {
+                val preferences = BackupPreferences(applicationContext)
 
-            if (preferences.isPaused()) {
-                updateNotification("Backup paused")
-            } else {
-                updateNotification("Checking for changes...")
-                val result = BackupEngine.runBackupPass(applicationContext)
-                val statusText = when {
-                    result.skippedReason == "offline" -> "Server is offline, waiting for response"
-                    result.skippedReason == "wrong network" -> "Waiting for Wi-Fi"
-                    result.skippedReason == "not paired" -> "Not set up yet"
-                    result.uploadedCount > 0 -> "Backed up ${result.uploadedCount} item${if (result.uploadedCount == 1) "" else "s"}"
-                    result.pendingCount > 0 -> "${result.pendingCount} of ${result.totalCount} pending"
-                    else -> "All photos and videos backed up"
+                if (preferences.isPaused()) {
+                    updateNotification("Backup paused")
+                } else {
+                    updateNotification("Checking for changes...")
+                    val result = BackupEngine.runBackupPass(applicationContext)
+                    val statusText = when {
+                        result.skippedReason == "offline" -> "Server is offline, waiting for response"
+                        result.skippedReason == "wrong network" -> "Waiting for Wi-Fi"
+                        result.skippedReason == "not paired" -> "Not set up yet"
+                        result.uploadedCount > 0 -> "Backed up ${result.uploadedCount} item${if (result.uploadedCount == 1) "" else "s"}"
+                        result.pendingCount > 0 -> "${result.pendingCount} of ${result.totalCount} pending"
+                        else -> "All photos and videos backed up"
+                    }
+                    updateNotification(statusText)
                 }
-                updateNotification(statusText)
+            } catch (e: Exception) {
+                // One bad pass (transient network error, unexpected file-system
+                // state, etc.) shouldn't kill the whole loop - just try again
+                // next tick.
+                updateNotification("Retrying...")
             }
 
             // Wait for either the idle interval to elapse, or an explicit wake
@@ -148,15 +168,26 @@ class BackgroundSyncService : Service() {
         private const val ACTION_WAKE = "com.infdev.storageclient.ACTION_WAKE_SYNC"
 
         /** Start the service - safe to call even if already running (Android just reuses it). */
+        /** Start the service - safe to call even if already running (Android just reuses it). Never throws - a failed start (rare OEM/Doze edge cases) degrades to the periodic WorkManager fallback instead of crashing the app. */
         fun start(context: Context) {
-            val intent = Intent(context, BackgroundSyncService::class.java)
-            ContextCompat.startForegroundService(context, intent)
+            try {
+                val intent = Intent(context, BackgroundSyncService::class.java)
+                ContextCompat.startForegroundService(context, intent)
+            } catch (e: Exception) {
+                // Foreground service start can be refused in rare background-execution
+                // edge cases even from otherwise-allowed contexts. GalleryBackupWorker's
+                // periodic run still covers backup in that case - just less immediately.
+            }
         }
 
         /** Nudges a running service to re-check immediately instead of waiting for its next idle tick - e.g. after Pause/Resume. */
         fun wake(context: Context) {
-            val intent = Intent(context, BackgroundSyncService::class.java).setAction(ACTION_WAKE)
-            ContextCompat.startForegroundService(context, intent)
+            try {
+                val intent = Intent(context, BackgroundSyncService::class.java).setAction(ACTION_WAKE)
+                ContextCompat.startForegroundService(context, intent)
+            } catch (e: Exception) {
+                // Non-fatal - see start() above for why this can occasionally be refused.
+            }
         }
 
         fun stop(context: Context) {

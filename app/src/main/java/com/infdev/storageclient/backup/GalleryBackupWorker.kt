@@ -39,18 +39,25 @@ class GalleryBackupWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        setForeground(createForegroundInfo("Checking for changes..."))
+        return try {
+            setForeground(createForegroundInfo("Checking for changes..."))
 
-        val result = BackupEngine.runBackupPass(applicationContext)
+            val result = BackupEngine.runBackupPass(applicationContext)
 
-        if (result.uploadedCount > 0) {
-            notifyBatchComplete(applicationContext, result.uploadedCount)
-        }
+            if (result.uploadedCount > 0) {
+                notifyBatchComplete(applicationContext, result.uploadedCount)
+            }
 
-        return when {
-            result.skippedReason == "offline" -> Result.retry()
-            result.hadFailure -> Result.retry()
-            else -> Result.success()
+            when {
+                result.skippedReason == "offline" -> Result.retry()
+                result.hadFailure -> Result.retry()
+                else -> Result.success()
+            }
+        } catch (e: Exception) {
+            // WorkManager generally catches exceptions from doWork() itself,
+            // but being explicit here keeps behavior consistent and makes the
+            // failure mode (retry) obvious rather than implicit.
+            Result.retry()
         }
     }
 

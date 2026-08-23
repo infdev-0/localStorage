@@ -1,5 +1,7 @@
 package com.infdev.storageclient.data
 
+import android.app.KeyguardManager
+import android.content.Context
 import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -13,6 +15,18 @@ import androidx.fragment.app.FragmentActivity
  * or fails. The fingerprint/PIN itself never leaves the phone - a
  * successful prompt just unlocks permission to read from
  * SecureCredentialStore.
+ *
+ * IMPORTANT crash-safety note: combining BIOMETRIC_STRONG with
+ * DEVICE_CREDENTIAL in setAllowedAuthenticators() is only valid when the
+ * device actually HAS a secure lock screen (PIN/pattern/password) set up.
+ * On a device with no secure lock screen at all, requesting that
+ * combination throws IllegalArgumentException at prompt-build time on
+ * several OEM skins - this was the cause of the post-login crash. The fix
+ * below checks KeyguardManager.isDeviceSecure() first and only offers the
+ * device-credential fallback when it's genuinely available; otherwise it
+ * uses biometric-only with a plain Cancel button, and everything is
+ * wrapped in a try/catch that reports failure through onError instead of
+ * letting any platform quirk crash the app.
  */
 class BiometricAuthHelper(private val activity: FragmentActivity) {
 
@@ -20,56 +34,66 @@ class BiometricAuthHelper(private val activity: FragmentActivity) {
         onSuccess: () -> Unit,
         onError: (String) -> Unit,
     ) {
-        val executor = ContextCompat.getMainExecutor(activity)
+        try {
+            val executor = ContextCompat.getMainExecutor(activity)
 
-        val callback = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                onSuccess()
+            val callback = object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onSuccess()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    onError(errString.toString())
+                }
+
+                override fun onAuthenticationFailed() {
+                    // Called on a single failed attempt (e.g. wrong finger) - the
+                    // prompt stays open for retries, so no action needed here.
+                }
             }
 
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                onError(errString.toString())
+            val prompt = BiometricPrompt(activity, executor, callback)
+
+            val keyguardManager = activity.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            val deviceHasSecureLock = keyguardManager?.isDeviceSecure == true
+
+            val promptInfoBuilder = BiometricPrompt.PromptInfo.Builder()
+                .setTitle("unlock with biometric")
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && deviceHasSecureLock) {
+                // Safe to combine: the device genuinely has a PIN/pattern/password
+                // to fall back to, so this authenticator combination is valid.
+                // setNegativeButtonText() must NOT be set in this mode - the
+                // system supplies its own "Use PIN" / cancel affordance.
+                promptInfoBuilder.setAllowedAuthenticators(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                )
+            } else {
+                // No secure lock screen available (or pre-API 30) - biometric-only
+                // with a plain Cancel button, which is always a valid combination.
+                promptInfoBuilder
+                    .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                    .setNegativeButtonText("Cancel")
             }
 
-            override fun onAuthenticationFailed() {
-                // Called on a single failed attempt (e.g. wrong finger) - the
-                // prompt stays open for retries, so no action needed here.
-            }
+            prompt.authenticate(promptInfoBuilder.build())
+        } catch (e: Exception) {
+            // Never let a platform/OEM biometric quirk crash the app - surface
+            // it as a normal authentication failure instead.
+            onError(e.message ?: "Biometric authentication is unavailable on this device.")
         }
-
-        val prompt = BiometricPrompt(activity, executor, callback)
-
-        // BIOMETRIC_STRONG or DEVICE_CREDENTIAL means: try biometric first,
-        // and if it's unavailable/not enrolled, the system prompt itself
-        // offers PIN/pattern/password as a fallback - no extra code needed
-        // beyond setting both flags. Note: setNegativeButtonText() can't be
-        // combined with DEVICE_CREDENTIAL (the system supplies its own
-        // "Use PIN" / cancel affordance in that mode).
-        val promptInfoBuilder = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("unlock with biometric")
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            promptInfoBuilder.setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
-            )
-        } else {
-            // DEVICE_CREDENTIAL as a combined flag needs API 30+; on older
-            // versions, fall back to a plain negative button and let
-            // onAuthenticationError surface the "not available" case.
-            promptInfoBuilder
-                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
-                .setNegativeButtonText("Cancel")
-        }
-
-        prompt.authenticate(promptInfoBuilder.build())
     }
 
     companion object {
         fun isBiometricAvailable(activity: FragmentActivity): Boolean {
-            val manager = BiometricManager.from(activity)
-            return manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-                BiometricManager.BIOMETRIC_SUCCESS
+            return try {
+                val manager = BiometricManager.from(activity)
+                manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+                    BiometricManager.BIOMETRIC_SUCCESS
+            } catch (e: Exception) {
+                false
+            }
         }
     }
 }
