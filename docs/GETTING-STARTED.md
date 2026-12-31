@@ -19,8 +19,8 @@ Check it works: open `http://localhost:8000/health`. You should see `{"status":"
 ## 2. (Optional) Reach it from anywhere
 Use a Cloudflare Tunnel, for example `https://storage.yourdomain.com`. The installer can set this up (`install.ps1 -Hostname ...`, see [server/README.md](../server/README.md)). On home Wi-Fi the app uses your LAN address automatically.
 
-## 3. Build and install the app
-Follow [GITHUB-UPLOAD.md](GITHUB-UPLOAD.md). No Android Studio needed.
+## 3. Install the app
+Download the `.apk` from the repo's **Releases** page and install it on your phone.
 
 ## 4. First launch
 1. Allow **All files access** when asked.
@@ -36,7 +36,7 @@ Follow [GITHUB-UPLOAD.md](GITHUB-UPLOAD.md). No Android Studio needed.
 | Manage | Browse and organise everything on the server. |
 
 ## Updating later
-Copy new server files over the old ones and restart the service (`net stop StorageServer` then `net start StorageServer`), push to GitHub, run **Build APK**, install it over the old app.
+Copy new server files over the old ones and restart the service (`net stop StorageServer` then `net start StorageServer`), install the newest APK over the old app.
 
 ## Troubleshooting
 | Problem | Fix |

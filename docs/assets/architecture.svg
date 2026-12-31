@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-label="Architecture diagram">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#e8e9ec"/></marker>
+    <style>
+      .box{fill:#15171a;stroke:#ffffff;stroke-opacity:.55;stroke-width:1.5}
+      .t{font-family:Inter,Segoe UI,Helvetica,Arial,sans-serif;fill:#fff;font-size:20px;font-weight:600}
+      .s{font-family:Inter,Segoe UI,Helvetica,Arial,sans-serif;fill:#b9bdc4;font-size:15px}
+      .l{stroke:#e8e9ec;stroke-width:2;fill:none}
+      .lab{font-family:Inter,Segoe UI,Helvetica,Arial,sans-serif;fill:#e8e9ec;font-size:14px}
+    </style>
+  </defs>
+  <rect width="1200" height="420" rx="18" fill="#0d0e10"/>
+  <!-- phone -->
+  <rect class="box" x="40" y="60" width="330" height="300" rx="16"/>
+  <text class="t" x="66" y="98">Android app</text>
+  <text class="s" x="66" y="122">Kotlin + Jetpack Compose</text>
+  <rect class="box" x="66" y="144" width="278" height="44" rx="10"/><text class="s" x="82" y="172">Gallery · Music · Docs · Manage</text>
+  <rect class="box" x="66" y="200" width="278" height="44" rx="10"/><text class="s" x="82" y="228">Biometric lock</text>
+  <rect class="box" x="66" y="256" width="278" height="76" rx="10"/><text class="t" x="82" y="284" style="font-size:17px">Rust engine</text><text class="s" x="82" y="308">SQLite index · resumable uploads</text>
+  <!-- tunnel -->
+  <path class="l" d="M370 170H470" marker-end="url(#a)"/><path class="l" d="M370 250H470" marker-end="url(#a)"/>
+  <text class="lab" x="378" y="160">LAN</text>
+  <rect class="box" x="470" y="215" width="250" height="70" rx="14" style="stroke-dasharray:6 5"/>
+  <text class="t" x="495" y="246" style="font-size:18px">Cloudflare Tunnel</text><text class="s" x="495" y="268">internet access (optional)</text>
+  <path class="l" d="M720 250H800" marker-end="url(#a)"/>
+  <path class="l" d="M470 170H800" marker-end="url(#a)"/>
+  <!-- server -->
+  <rect class="box" x="800" y="60" width="360" height="300" rx="16"/>
+  <text class="t" x="826" y="98">Your PC</text>
+  <text class="s" x="826" y="122">FastAPI server (Windows service / systemd)</text>
+  <rect class="box" x="826" y="144" width="308" height="44" rx="10"/><text class="s" x="842" y="172">Auth: API key + PIN, JWT, rate limit</text>
+  <rect class="box" x="826" y="200" width="308" height="44" rx="10"/><text class="s" x="842" y="228">/upload/session · /tree · /thumb</text>
+  <rect class="box" x="826" y="256" width="308" height="44" rx="10"/><text class="s" x="842" y="284">/documents (scoped, non-media)</text>
+  <rect class="box" x="826" y="308" width="308" height="36" rx="10"/><text class="s" x="842" y="332">STORAGE_ROOT folder on disk</text>
+</svg>

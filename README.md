@@ -1,21 +1,27 @@
 <div align="center">
 
-# localStorage
+<img src="docs/assets/banner.svg" alt="localStorage" width="100%">
 
-**Your own cloud. On your own PC. In your pocket.**
+<br>
 
-A self-hosted personal cloud: a small FastAPI server on your computer and a minimalist
-black-and-white Android app with a Rust sync engine.
+![Android](https://img.shields.io/badge/Android-8.0%2B-111?style=for-the-badge&logo=android&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-Compose-111?style=for-the-badge&logo=kotlin&logoColor=white)
+![Rust](https://img.shields.io/badge/Engine-Rust-111?style=for-the-badge&logo=rust&logoColor=white)
+![FastAPI](https://img.shields.io/badge/Server-FastAPI-111?style=for-the-badge&logo=fastapi&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-111?style=for-the-badge)
 
-![Android](https://img.shields.io/badge/Android-8.0%2B-000?logo=android)
-![Kotlin](https://img.shields.io/badge/Kotlin-Compose-000?logo=kotlin)
-![Rust](https://img.shields.io/badge/engine-Rust-000?logo=rust)
-![FastAPI](https://img.shields.io/badge/server-FastAPI-000?logo=fastapi)
-![License](https://img.shields.io/badge/license-MIT-000)
+**A self-hosted personal cloud: a small FastAPI server on your computer and a minimalist
+black-and-white Android app with a Rust sync engine.**
+
+[Getting started](docs/GETTING-STARTED.md) · [Documents control](docs/DOCUMENTS.md) · [Changelog](CHANGELOG.md) · [Releases](../../releases)
 
 </div>
 
 ---
+
+## How it fits together
+
+<p align="center"><img src="docs/assets/architecture.svg" alt="Architecture: Android app, optional Cloudflare Tunnel, FastAPI server on your PC" width="100%"></p>
 
 ## Features
 
@@ -47,7 +53,8 @@ Details and API: [docs/DOCUMENTS.md](docs/DOCUMENTS.md).
 | Guide | For |
 | --- | --- |
 | [Getting started](docs/GETTING-STARTED.md) | Install, pair, first launch, troubleshooting |
-| [Upload to GitHub](docs/GITHUB-UPLOAD.md) | Push this repo and build the APK |
+| [Upload to GitHub](docs/GITHUB-UPLOAD.md) | Push this repo to GitHub |
+| [Remote access without a domain](docs/REMOTE-ACCESS.md) | Tailscale and other free options |
 | [Documents control](docs/DOCUMENTS.md) | The allotted-folder feature and its API |
 | [Server installers](server/README.md) | Windows and Linux options |
 
@@ -69,14 +76,10 @@ cd server && sudo ./install.sh
 The installer sets up Python, a service, the firewall rule, and pairing. It prints your
 **API key** and **PIN once**. Save them. More options: [server/README.md](server/README.md).
 
-### 2. Android app (built by GitHub Actions)
+### 2. Android app
 
-Android Studio is not required.
-
-1. Push this repo to GitHub.
-2. Open **Actions → Build APK → Run workflow** (see [GITHUB_ACTIONS_SETUP.md](GITHUB_ACTIONS_SETUP.md)).
-3. Download the APK artifact and sideload it.
-4. Enter the API key, PIN and your server address (`http://<LAN-IP>:8000` or your tunnel URL).
+1. Download the latest `.apk` from the [Releases](../../releases) page and install it on your phone (allow "install unknown apps" when asked).
+2. Open the app and enter the API key, PIN and your server address (`http://<LAN-IP>:8000` or your tunnel URL).
 
 ### 3. Updating an existing server
 
@@ -87,6 +90,10 @@ net start StorageServer
 ```
 
 The new app needs the v2 + Documents backend (`/tree`, `/upload/session`, `/documents*`).
+
+## Internet access without a paid domain
+
+Use **Tailscale** (free, private, no router changes) or a Cloudflare quick tunnel. See [docs/REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md).
 
 ## Configuration (`server/backend/.env`)
 
@@ -116,7 +123,7 @@ docs/       Feature docs
 | Rust engine | Unit and end-to-end tests pass on Linux |
 | Linux installer | Tested in `--no-service` mode |
 | Windows installer, systemd, Cloudflare paths | **Not tested** here |
-| Android app | **Not compiled here**; the first CI build is the real check |
+| Android app | **Not compiled in the authoring environment**; CI builds it |
 
 ## Security notes
 

@@ -27,14 +27,6 @@ git config --global user.name "Your Name"
 git config --global user.email "you@example.com"
 ```
 
-## 3. Build the APK
-1. Open the repo on GitHub, then the **Actions** tab.
-2. Choose **Build APK** and click **Run workflow**.
-3. When it turns green (the first run takes a while), open the run and download the APK from **Artifacts**.
-4. Unzip it and install the `.apk` on your phone.
-
-If the run is red, open it and copy the first red error. Send it to me and I'll fix it. See also [GITHUB_ACTIONS_SETUP.md](../GITHUB_ACTIONS_SETUP.md).
-
 ## Safety checklist
 - `.env`, `server/backend/data/` and APK keystores are in `.gitignore`. Do not force-add them.
 - Your API key and PIN are never part of the repo.
