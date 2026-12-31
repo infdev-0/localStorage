@@ -19,6 +19,40 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Rust (arm64 Android target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Rust engine tests
+        working-directory: engine
+        run: cargo test --lib
+
+      - name: Build Rust engine for Android (arm64-v8a)
+        working-directory: engine
+        run: |
+          # The runner image ships the NDK; its location is a shell variable, not a workflow-context one.
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-$ANDROID_NDK_HOME}}"
+          echo "Using NDK at: $ANDROID_NDK_HOME"
+          cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
+
+      - name: Generate Kotlin bindings (from the host build, which keeps UniFFI metadata)
+        working-directory: engine
+        run: |
+          cargo build --features cli
+          cargo run --features cli --bin uniffi-bindgen -- generate \
+            --library target/debug/libstorage_engine.so \
+            --language kotlin --no-format --out-dir ../app/src/main/java
+          ls -la ../app/src/main/jniLibs/arm64-v8a
+
       - name: Verify root files
         run: |
           pwd

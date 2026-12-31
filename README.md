@@ -1,96 +1,134 @@
-# Storage Client (Android)
+<div align="center">
 
-A minimalist black-and-white file client for your PC storage server, with
-four tabs: **Gallery** (auto-backed-up photos/videos, Google-Photos-style
-grid), **Music** (manual backup), **Documents** (manual backup), and
-**Manage** (full remote file manager - cut/copy/paste/rename/new folder on
-your PC's root folder).
+# localStorage
 
-## Architecture at a glance
+**Your own cloud. On your own PC. In your pocket.**
+
+A self-hosted personal cloud: a small FastAPI server on your computer and a minimalist
+black-and-white Android app with a Rust sync engine.
+
+![Android](https://img.shields.io/badge/Android-8.0%2B-000?logo=android)
+![Kotlin](https://img.shields.io/badge/Kotlin-Compose-000?logo=kotlin)
+![Rust](https://img.shields.io/badge/engine-Rust-000?logo=rust)
+![FastAPI](https://img.shields.io/badge/server-FastAPI-000?logo=fastapi)
+![License](https://img.shields.io/badge/license-MIT-000)
+
+</div>
+
+---
+
+## Features
+
+| Area | What you get |
+| --- | --- |
+| **Gallery** | Google-Photos-style timeline, rounded tiles, pinch to change density, fast scroller with date bubble, cloud-only items, automatic background backup |
+| **Sync engine** | Rust (SQLite index, resumable chunked uploads, reinstall-safe reconcile, Wi-Fi/cellular rules) |
+| **Music** | Manual backup of your Music folder |
+| **Documents** | Manual backup **plus the new Cloud documents control**: add and delete non-photo/video files in one allotted server folder |
+| **Manage** | Full remote file manager (copy, cut, rename, new folder, delete) |
+| **Security** | Biometric lock, API key + PIN login, JWT sessions, login rate limiting, path-traversal-safe storage |
+| **Access** | LAN or the internet via Cloudflare Tunnel; the app picks the fastest route |
+
+## What's new in 3.1: Documents control
+
+The Documents tab has a **Cloud documents** button. It opens a sheet that manages one
+allotted directory on your server (default `Documents/`):
+
+- **Add files**: pick any files with the system picker; they stream straight to the server.
+- **New folder** and **Delete** (files and empty folders).
+- **Scoped by the server, not just the app.** Paths cannot leave the folder, and photos/videos
+  are refused with `415` (the Gallery owns those).
+- **Switches** in `.env`: `DOCUMENTS_FOLDER`, `DOCUMENTS_ALLOW_DELETE`, `DOCUMENTS_MAX_UPLOAD_MB`.
+
+Details and API: [docs/DOCUMENTS.md](docs/DOCUMENTS.md).
+
+## Documentation
+
+| Guide | For |
+| --- | --- |
+| [Getting started](docs/GETTING-STARTED.md) | Install, pair, first launch, troubleshooting |
+| [Upload to GitHub](docs/GITHUB-UPLOAD.md) | Push this repo and build the APK |
+| [Documents control](docs/DOCUMENTS.md) | The allotted-folder feature and its API |
+| [Server installers](server/README.md) | Windows and Linux options |
+
+## Quick start
+
+### 1. Server (Windows or Linux)
+
+```powershell
+# Windows (PowerShell, from the repo folder)
+cd server
+.\install.cmd
+```
+
+```bash
+# Linux
+cd server && sudo ./install.sh
+```
+
+The installer sets up Python, a service, the firewall rule, and pairing. It prints your
+**API key** and **PIN once**. Save them. More options: [server/README.md](server/README.md).
+
+### 2. Android app (built by GitHub Actions)
+
+Android Studio is not required.
+
+1. Push this repo to GitHub.
+2. Open **Actions → Build APK → Run workflow** (see [GITHUB_ACTIONS_SETUP.md](GITHUB_ACTIONS_SETUP.md)).
+3. Download the APK artifact and sideload it.
+4. Enter the API key, PIN and your server address (`http://<LAN-IP>:8000` or your tunnel URL).
+
+### 3. Updating an existing server
+
+```powershell
+# copy the new backend files over the old ones, then
+net stop StorageServer
+net start StorageServer
+```
+
+The new app needs the v2 + Documents backend (`/tree`, `/upload/session`, `/documents*`).
+
+## Configuration (`server/backend/.env`)
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `STORAGE_ROOT` | none (set it) | Folder on the PC that the app can see |
+| `HOST` / `PORT` | `0.0.0.0` / `8000` | Bind address |
+| `DOCUMENTS_FOLDER` | `Documents` | Allotted folder for the Documents control |
+| `DOCUMENTS_ALLOW_DELETE` | `true` | `false` makes Cloud documents add-only |
+| `DOCUMENTS_MAX_UPLOAD_MB` | `2048` | Per-file limit (`0` = unlimited) |
+
+## Repository layout
 
 ```
-MainActivity
- ├─ Permissions screen   (All-files-access, one-time)
- ├─ Setup screen         (paste api_key/login_code/URLs, one-time)
- ├─ Locked screen        (fingerprint gate)
- └─ MainAppScaffold       (after unlock)
-     ├─ Top bar: LocalhostLogo + Lock button
-     ├─ TabRow: Gallery | Music | Documents | Manage
-     └─ AnimatedContent switches screens with a fade
+app/        Android client (Kotlin, Jetpack Compose)
+engine/     Rust sync engine (UniFFI bindings to Kotlin)
+server/     FastAPI backend + Windows/Linux installers
+docs/       Feature docs
+.github/    CI workflow, issue and PR templates
 ```
 
-- **Gallery** scans `DCIM/`, `Pictures/`, `Movies/` on-device and shows a
-  3-column thumbnail grid. Nothing here needs a button - `GalleryBackupWorker`
-  (WorkManager) runs every 15 minutes in the background and uploads any file
-  not yet marked backed-up (tracked in `BackupStateStore`), landing in a
-  `Photos and Videos/` folder on the server, mirroring the on-device
-  subfolder structure.
-- **Music** scans the device `Music/` folder. Tap songs to select them, then
-  the "Back up N selected" button uploads only those, to a `Music/` folder
-  on the server. Nothing uploads automatically.
-- **Documents** works identically, scanning `Documents/`, uploading to a
-  `Documents/` folder on the server, manual only.
-- **Manage** is a full file manager talking directly to your server's root
-  folder (the same one `/files`, `/mkdir`, `/move`, `/copy`, `/rename`,
-  `/files DELETE` expose) — navigate folders, long-press to multi-select,
-  cut/copy/paste, rename, create folders, delete.
+## Verification status
 
-## Required backend version
+| Part | Status |
+| --- | --- |
+| Backend (`/documents`, v2 upload, `/tree`, `/thumb`) | Live-tested against a running server |
+| Rust engine | Unit and end-to-end tests pass on Linux |
+| Linux installer | Tested in `--no-service` mode |
+| Windows installer, systemd, Cloudflare paths | **Not tested** here |
+| Android app | **Not compiled here**; the first CI build is the real check |
 
-This app needs the **updated** backend with `/mkdir`, `/move`, `/copy`, and
-`/rename` endpoints (added alongside this app) — make sure you're running
-the latest `backend` folder on your PC, not an earlier version.
+## Security notes
 
-## Permissions
+- The API key and PIN are shown once at pairing and stored only as bcrypt hashes.
+  Lost them? Delete `server/backend/data/credentials.json` and pair again.
+- Never commit `.env` or `data/`. The server is exposed to the internet only through your tunnel.
+- Deleting is permanent (there is no recycle bin). Turn it off with `DOCUMENTS_ALLOW_DELETE=false`.
 
-The app requests **"All files access"** (`MANAGE_EXTERNAL_STORAGE`) rather
-than the narrower media permissions, because the Manage tab and Documents
-tab need to read/write anywhere in shared storage, not just
-photos/videos/audio. This is normal for file-manager-style apps (same
-category as Solid Explorer, MiXplorer, etc.) — Android will show a
-dedicated settings screen on first launch to grant it.
+## Contributing
 
-## Opening and running
+See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
-1. Android Studio → **Open** → select the `android` folder.
-2. Let Gradle sync (first sync needs internet to fetch dependencies,
-   including Coil, WorkManager, and Navigation Compose - newly added for
-   this version).
-3. Run on a real device (fingerprint testing needs real hardware, not the
-   emulator).
-4. First launch: grant All-files-access → paste your `api_key`/login
-   code/LAN URL/internet URL → unlock with fingerprint.
+## License
 
-## Design notes
-
-- **Theme** (`ui/theme/Theme.kt`): pure black/white palette, no accent
-  color — active states are shown via weight/contrast (bold text, filled
-  vs outline icons), not color, both in light and dark mode.
-- **Logo** (`ui/components/LocalhostLogo.kt`): a small `Canvas`-drawn
-  mark (a ">" prompt + cursor, evoking "localhost") rendered in the
-  current theme color — no bitmap asset, so it's always crisp and
-  theme-correct.
-- **Icons**: Material's Outlined icon set (`PhotoLibrary`, `MusicNote`,
-  `Description`, `Folder`) — deliberately plain line icons to match the
-  minimalist brief.
-- **Animation**: tab switches use `AnimatedContent` with a fade;
-  selection FABs (paste, backup) slide in/out; gallery thumbnails fade in
-  as they load. All standard Compose animation APIs, tuned for smooth
-  scrolling without custom frame-timing code.
-
-## Known simplifications (flagged intentionally, not bugs)
-
-- `Delete` in the Manage tab only removes **empty** folders (see backend
-  `storage.py`) — a deliberate safety choice to avoid an app bug wiping a
-  whole tree in one tap. Deleting a non-empty folder currently fails; say
-  the word if you'd rather have recursive delete with a confirmation
-  dialog instead.
-- The background Gallery backup logs in using the stored `api_key`/login
-  code directly (bypassing the fingerprint prompt) since WorkManager can
-  run with the app fully closed — the fingerprint gate protects the
-  foreground UI, not the background sync service, which is the same
-  trust model most auto-backup apps use.
-- Gallery/Music/Documents scan on-device folders directly by path
-  (`DCIM/`, `Music/`, `Documents/` etc.) rather than via MediaStore —
-  simpler and consistent with the Manage tab's direct file access, at the
-  cost of not picking up files outside those specific top-level folders.
+MIT. See [LICENSE](LICENSE).

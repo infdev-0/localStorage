@@ -11,8 +11,13 @@ android {
         applicationId = "com.infdev.storageclient"
         minSdk = 26 // required for BiometricPrompt + EncryptedSharedPreferences
         targetSdk = 34
-        versionCode = 2
-        versionName = "test_2.0.1-beta"
+        versionCode = 4
+        versionName = "test_3.1.0-docs"
+
+        // The Rust engine (engine/) is built for 64-bit ARM only: every current phone.
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {
@@ -76,4 +81,7 @@ dependencies {
 
     // Navigation between tabs
     implementation("androidx.navigation:navigation-compose:2.7.7")
+
+    // Rust engine bindings (UniFFI Kotlin) load the native library through JNA.
+    implementation("net.java.dev.jna:jna:5.14.0@aar")
 }

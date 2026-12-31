@@ -59,6 +59,7 @@ fun DocumentsScreen(
     var loading by remember { mutableStateOf(DocumentsCache.items == null) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var uploading by remember { mutableStateOf(false) }
+    var showCloud by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     suspend fun reload(force: Boolean) {
@@ -89,6 +90,13 @@ fun DocumentsScreen(
         if (refreshKey != 0) reload(force = false)
     }
 
+    Column(Modifier.fillMaxSize()) {
+    // Allotted-directory control: add/delete non-media files in the server's Documents folder.
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
+        TextButton(onClick = { showCloud = true }) { Text("Cloud documents") }
+    }
+    if (showCloud) CloudDocumentsSheet(fileRepository) { showCloud = false }
+    Box(Modifier.weight(1f)) {
     PullToRefreshWrapper(onRefresh = { reload(force = true) }) {
         Box(Modifier.fillMaxSize()) {
             when {
@@ -214,5 +222,7 @@ fun DocumentsScreen(
                 }
             }
         }
+    }
+    }
     }
 }

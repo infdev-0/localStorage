@@ -56,6 +56,7 @@ fun ExcludedFoldersSheet(onDismiss: () -> Unit) {
                                 .clickable {
                                     excluded = if (isExcluded) excluded - folder.absolutePath else excluded + folder.absolutePath
                                     store.setExcludedFolders(excluded)
+                                    kotlin.concurrent.thread { com.infdev.storageclient.engine.EngineHolder.scan(context.applicationContext) }
                                 }
                                 .padding(vertical = 8.dp)
                         ) {
@@ -64,6 +65,7 @@ fun ExcludedFoldersSheet(onDismiss: () -> Unit) {
                                 onCheckedChange = {
                                     excluded = if (isExcluded) excluded - folder.absolutePath else excluded + folder.absolutePath
                                     store.setExcludedFolders(excluded)
+                                    kotlin.concurrent.thread { com.infdev.storageclient.engine.EngineHolder.scan(context.applicationContext) }
                                 },
                                 colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.onBackground)
                             )

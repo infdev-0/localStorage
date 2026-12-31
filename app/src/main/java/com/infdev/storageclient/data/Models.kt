@@ -20,3 +20,14 @@ data class CopyRequest(val source: String, val destination: String)
 data class RenameRequest(val path: String, val new_name: String)
 
 data class HealthResponse(val status: String, val paired: Boolean)
+
+// --- Documents control (scoped "allotted directory"; see server/backend/documents.py) ---
+data class DocumentItem(
+    val path: String,        // relative to the server's Documents folder
+    val name: String,
+    val is_dir: Boolean,
+    val size: Long?,
+    val modified: Double
+)
+data class DocumentsResponse(val folder: String, val items: List<DocumentItem>)
+data class DocumentsInfo(val folder: String, val allow_delete: Boolean, val max_upload_mb: Int)

@@ -52,16 +52,19 @@ fun SettingsScreen(credentialStore: SecureCredentialStore) {
         NetworkRuleOption("Backup Only on Wi-Fi", mode == BackupMode.WIFI_ONLY) {
             mode = BackupMode.WIFI_ONLY
             preferences.setMode(BackupMode.WIFI_ONLY)
+            com.infdev.storageclient.engine.EngineHolder.applyConditions(context)
             GalleryBackupWorker.schedule(context)
         }
         NetworkRuleOption("Backup Only on Cellular", mode == BackupMode.CELLULAR_ONLY) {
             mode = BackupMode.CELLULAR_ONLY
             preferences.setMode(BackupMode.CELLULAR_ONLY)
+            com.infdev.storageclient.engine.EngineHolder.applyConditions(context)
             GalleryBackupWorker.schedule(context)
         }
         NetworkRuleOption("Backup on Both", mode == BackupMode.BOTH) {
             mode = BackupMode.BOTH
             preferences.setMode(BackupMode.BOTH)
+            com.infdev.storageclient.engine.EngineHolder.applyConditions(context)
             GalleryBackupWorker.schedule(context)
         }
 
@@ -79,27 +82,27 @@ fun SettingsScreen(credentialStore: SecureCredentialStore) {
             label = "API key",
             initialValue = credentialStore.getApiKey().orEmpty(),
             sensitive = true,
-            onSave = { credentialStore.updateApiKey(it) }
+            onSave = { credentialStore.updateApiKey(it); com.infdev.storageclient.engine.EngineHolder.reloadConfig(context) }
         )
         CredentialEditorField(
             label = "Login code (PIN)",
             initialValue = credentialStore.getLoginCode().orEmpty(),
             sensitive = true,
-            onSave = { credentialStore.updateLoginCode(it) }
+            onSave = { credentialStore.updateLoginCode(it); com.infdev.storageclient.engine.EngineHolder.reloadConfig(context) }
         )
         CredentialEditorField(
             label = "LAN URL",
             initialValue = credentialStore.getLanBaseUrl().orEmpty(),
             sensitive = false,
             placeholder = "http://192.168.1.35:8000",
-            onSave = { credentialStore.updateLanBaseUrl(it) }
+            onSave = { credentialStore.updateLanBaseUrl(it); com.infdev.storageclient.engine.EngineHolder.reloadConfig(context) }
         )
         CredentialEditorField(
             label = "Internet URL (domain / tunnel)",
             initialValue = credentialStore.getRemoteBaseUrl().orEmpty(),
             sensitive = false,
             placeholder = "https://storage.infdev.me",
-            onSave = { credentialStore.updateRemoteUrl(normalizeDomainInput(it)) }
+            onSave = { credentialStore.updateRemoteUrl(normalizeDomainInput(it)); com.infdev.storageclient.engine.EngineHolder.reloadConfig(context) }
         )
 
         Spacer(modifier = Modifier.height(8.dp))

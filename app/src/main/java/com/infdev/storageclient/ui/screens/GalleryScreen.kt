@@ -1,8 +1,11 @@
 package com.infdev.storageclient.ui.screens
 
+import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
-import android.os.Environment
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,14 +14,17 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -35,72 +41,98 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
-import com.infdev.storageclient.backup.BackupEvents
+import coil.request.ImageRequest
 import com.infdev.storageclient.backup.BackupStateStore
-import com.infdev.storageclient.media.DownloadHelper
 import com.infdev.storageclient.data.FileRepository
-import com.infdev.storageclient.media.DirectoryChangeDetector
-import com.infdev.storageclient.media.GalleryDisplayItem
-import com.infdev.storageclient.media.GalleryMerger
+import com.infdev.storageclient.engine.EngineHolder
 import com.infdev.storageclient.media.LocalMediaItem
 import com.infdev.storageclient.media.MediaKind
-import com.infdev.storageclient.media.MediaScanner
 import com.infdev.storageclient.media.ThumbnailCache
 import com.infdev.storageclient.ui.components.PullToRefreshWrapper
+import com.infdev.storageclient.ui.components.SyncArrows
+import com.infdev.storageclient.ui.components.rememberSyncRotation
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import uniffi.storage_engine.Engine
+import uniffi.storage_engine.MediaItem
+import uniffi.storage_engine.Phase
+import uniffi.storage_engine.RemoteAuth
+import uniffi.storage_engine.Section
+import uniffi.storage_engine.SyncState
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-private sealed class GalleryRow {
-    data class Header(val label: String) : GalleryRow()
-    data class Media(val display: GalleryDisplayItem) : GalleryRow()
+// ------------------------------------------------------------------------------------------
+// Timeline model. The Rust engine owns the data (SQLite); Kotlin only holds the section list
+// (one entry per day) and a small window of pages around what is on screen.
+// ------------------------------------------------------------------------------------------
+
+private const val PAGE = 120
+private const val MAX_PAGES = 36
+
+/** Flat grid index space: [header, items..., header, items...]. */
+private class Layout(val sections: List<Section>) {
+    val total: Int = sections.sumOf { it.count.toInt() }
+    val flatCount: Int = sections.size + total
+    private val flatStarts = IntArray(sections.size) { sections[it].start.toInt() + it }
+
+    /** Section index containing flat position [flat]. */
+    fun sectionOf(flat: Int): Int {
+        val i = flatStarts.binarySearch(flat)
+        return if (i >= 0) i else (-i - 2).coerceAtLeast(0)
+    }
+
+    fun isHeader(flat: Int): Boolean = flatStarts.binarySearch(flat) >= 0
+
+    /** Global item index for a non-header flat position; for a header, the first item of that day. */
+    fun itemIndex(flat: Int): Int {
+        val s = sectionOf(flat)
+        return if (flatStarts[s] == flat) sections[s].start.toInt() else sections[s].start.toInt() + (flat - flatStarts[s] - 1)
+    }
+
+    fun key(flat: Int): Long {
+        val s = sectionOf(flat)
+        return if (flatStarts[s] == flat) sections[s].day else -1L - itemIndex(flat)
+    }
+
+    companion object {
+        val EMPTY = Layout(emptyList())
+    }
 }
 
-/**
- * Survives tab switches (unlike remembered Composable state, which can be
- * disposed when a HorizontalPager page scrolls out of the composed range).
- * Holding the last-known list and directory signature here is what lets
- * switching back to Gallery show instantly instead of re-scanning.
- */
+/** Survives tab switches so returning to Gallery paints instantly from the last known state. */
 private object GalleryCache {
-    var items: List<GalleryDisplayItem>? = null
-    var localSignature: Long = 0L
+    var layout: Layout = Layout.EMPTY
+    var pages: Map<Int, List<MediaItem>> = emptyMap()
+    var lastScanAt: Long = 0L
 }
 
-private fun galleryRootFolders(): List<File> {
-    val root = Environment.getExternalStorageDirectory()
-    return listOf(File(root, "DCIM"), File(root, "Pictures"), File(root, "Movies"))
-}
+private val thumbGate = Semaphore(3) // at most 3 thumbnails decoded at once: smooth flings, flat memory
 
-private fun remotePathFor(item: LocalMediaItem): String {
-    val root = Environment.getExternalStorageDirectory().absolutePath
-    val relative = item.file.absolutePath.removePrefix(root).trimStart('/', '\\')
-    return "Photos and Videos/$relative".replace("\\", "/")
-}
+private fun toLocal(item: MediaItem, forThumb: Boolean): LocalMediaItem = LocalMediaItem(
+    file = File(item.localPath),
+    kind = if (item.isVideo) MediaKind.VIDEO else MediaKind.IMAGE,
+    sizeBytes = item.size,
+    lastModified = if (forThumb) item.takenMs + item.size else item.takenMs // thumb key changes if the file is edited
+)
 
-/**
- * Google-Photos-style grid of photos/videos, merging local on-device files
- * with anything backed up to the server and since removed from the phone
- * (Cloud-Only). Grouped under date headers, with a draggable fast-scroll
- * slider. Long-press enters multi-select for batch actions.
- *
- * Performance design: switching to this tab does a cheap directory-mtime
- * signature check (no file classification, no network calls) and only
- * does a real rescan if something actually changed on disk. The more
- * expensive cloud-only merge (which needs a recursive remote listing) only
- * runs on manual pull-to-refresh or the very first load, not on every tab
- * switch - this is what removes the switching lag.
- */
+private fun prefs(context: Context) = context.getSharedPreferences("gallery_prefs", Context.MODE_PRIVATE)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GalleryScreen(
@@ -110,121 +142,186 @@ fun GalleryScreen(
     onRefresh: () -> Unit
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
 
-    var displayItems by remember { mutableStateOf(GalleryCache.items ?: emptyList()) }
-    var loading by remember { mutableStateOf(GalleryCache.items == null) }
-    var openedItem by remember { mutableStateOf<GalleryDisplayItem?>(null) }
-    var selected by remember { mutableStateOf(setOf<String>()) }
+    val engine by produceState<Engine?>(null) { value = withContext(Dispatchers.IO) { EngineHolder.get(appContext) } }
+    val status by EngineHolder.status.collectAsState()
+
+    var layout by remember { mutableStateOf(GalleryCache.layout) }
+    var pages by remember { mutableStateOf(GalleryCache.pages) }
+    var loaded by remember { mutableStateOf(GalleryCache.layout !== Layout.EMPTY) }
+    var generation by remember { mutableIntStateOf(0) }
+
+    var columns by remember { mutableIntStateOf(prefs(appContext).getInt("columns", 3).coerceIn(2, 5)) }
+    var selected by remember { mutableStateOf(mapOf<Long, MediaItem>()) }
+    var openedItem by remember { mutableStateOf<MediaItem?>(null) }
     var busy by remember { mutableStateOf(false) }
 
-    fun keyOf(display: GalleryDisplayItem): String = when (display) {
-        is GalleryDisplayItem.Local -> display.item.file.absolutePath
-        is GalleryDisplayItem.CloudOnly -> display.remotePath
-    }
-
-    suspend fun reload(force: Boolean) {
-        if (!force) {
-            val newSignature = withContext(Dispatchers.IO) { DirectoryChangeDetector.computeSignature(galleryRootFolders()) }
-            if (newSignature == GalleryCache.localSignature && GalleryCache.items != null) {
-                return // nothing changed on disk - skip the expensive rescan entirely
-            }
-            GalleryCache.localSignature = newSignature
-        }
-
-        val localItems = withContext(Dispatchers.IO) { MediaScanner.scanGalleryItems() }
-
-        val merged = if (force) {
-            // Manual pull (or first-ever load): worth the recursive remote
-            // listing to catch Cloud-Only files too.
-            GalleryMerger.buildMergedList(localItems, fileRepository)
-        } else {
-            // Silent local-change check: keep previously known Cloud-Only
-            // entries as-is rather than re-fetching the remote listing.
-            val previousCloudOnly = (GalleryCache.items ?: emptyList()).filterIsInstance<GalleryDisplayItem.CloudOnly>()
-            localItems.map { GalleryDisplayItem.Local(it) } + previousCloudOnly
-        }
-
-        if (force) {
-            GalleryCache.localSignature = withContext(Dispatchers.IO) { DirectoryChangeDetector.computeSignature(galleryRootFolders()) }
-        }
-        displayItems = merged
-        GalleryCache.items = merged
-        loading = false
-    }
-
-    LaunchedEffect(Unit) {
-        if (GalleryCache.items == null) {
-            loading = true
-            reload(force = true)
-        } else {
-            reload(force = false) // instant display from cache, cheap check in background
-        }
-    }
-
-    LaunchedEffect(refreshKey) {
-        if (refreshKey != 0) reload(force = false) // tab-switch quick sync: cheap check only, no spinner, no network
-    }
-
-    val dateFormat = remember { SimpleDateFormat("d MMM", Locale.getDefault()) }
-    val rows = remember(displayItems) {
-        val sorted = displayItems.sortedByDescending { it.lastModified }
-        val grouped = sorted.groupBy { dateFormat.format(Date(it.lastModified)) }
-        buildList {
-            grouped.forEach { (label, group) ->
-                add(GalleryRow.Header(label))
-                group.forEach { add(GalleryRow.Media(it)) }
-            }
-        }
-    }
     val gridState = rememberLazyGridState()
 
+    fun visiblePageRange(lay: Layout): IntRange {
+        val vis = gridState.layoutInfo.visibleItemsInfo
+        if (vis.isEmpty() || lay.total == 0) return 0..0
+        val a = lay.itemIndex(vis.first().index.coerceIn(0, lay.flatCount - 1))
+        val b = lay.itemIndex(vis.last().index.coerceIn(0, lay.flatCount - 1))
+        return (a / PAGE - 1).coerceAtLeast(0)..(b / PAGE + 1)
+    }
+
+    /** Re-reads day sections and the on-screen pages together, then swaps both in at once (no flicker). */
+    suspend fun refresh() {
+        val e = engine ?: return
+        val range = visiblePageRange(layout)
+        val (newLayout, newPages) = try {
+            withContext(Dispatchers.IO) {
+                val lay = Layout(e.sections(System.currentTimeMillis()))
+                val maxPage = if (lay.total == 0) -1 else (lay.total - 1) / PAGE
+                val map = HashMap<Int, List<MediaItem>>()
+                for (p in range) if (p in 0..maxPage) map[p] = e.page((p * PAGE).toUInt(), PAGE.toUInt())
+                lay to map
+            }
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            return // keep showing the last good state; the next version bump retries
+        }
+        generation++
+        layout = newLayout
+        pages = newPages
+        loaded = true
+        GalleryCache.layout = newLayout
+        GalleryCache.pages = newPages
+    }
+
+    suspend fun scanAndRefresh(reconcile: Boolean) {
+        val e = engine ?: return
+        withContext(Dispatchers.IO) {
+            EngineHolder.scan(appContext)
+            GalleryCache.lastScanAt = System.currentTimeMillis()
+            if (reconcile) try { e.reconcileNow() } catch (_: Throwable) {}
+        }
+        refresh()
+    }
+
+    // First paint from the index immediately, then a cheap incremental scan.
+    LaunchedEffect(engine) {
+        if (engine == null) return@LaunchedEffect
+        refresh()
+        EngineHolder.startSync(appContext)
+        scanAndRefresh(reconcile = false)
+    }
+
+    // Anything changed in the index (upload finished, scan, reconcile): refresh once, debounced.
+    LaunchedEffect(engine, status?.version) {
+        if (engine == null || !loaded) return@LaunchedEffect
+        delay(250)
+        refresh()
+    }
+
+    // Tab switch: only rescan if it has been a while - never a spinner, never network.
+    LaunchedEffect(refreshKey) {
+        if (refreshKey != 0 && System.currentTimeMillis() - GalleryCache.lastScanAt > 5_000) scanAndRefresh(reconcile = false)
+    }
+
+    // Page window: load what is on screen +/- 1 page, keep a bounded LRU around it.
+    LaunchedEffect(engine) {
+        val e = engine ?: return@LaunchedEffect
+        snapshotFlow { visiblePageRange(layout) to generation }
+            .distinctUntilChanged()
+            .collect { (range, gen) ->
+                val missing = range.filter { it !in pages }
+                if (missing.isEmpty()) return@collect
+                val loadedPages = try {
+                    withContext(Dispatchers.IO) {
+                        val maxPage = if (layout.total == 0) -1 else (layout.total - 1) / PAGE
+                        missing.filter { it in 0..maxPage }.associateWith { e.page((it * PAGE).toUInt(), PAGE.toUInt()) }
+                    }
+                } catch (t: kotlinx.coroutines.CancellationException) {
+                    throw t
+                } catch (t: Throwable) {
+                    return@collect
+                }
+                if (loadedPages.isEmpty() || gen != generation) return@collect // nothing new, or data moved on while loading
+                var merged = pages + loadedPages
+                if (merged.size > MAX_PAGES) {
+                    val mid = (range.first + range.last) / 2
+                    merged = merged.entries.sortedBy { kotlin.math.abs(it.key - mid) }.take(MAX_PAGES).associate { it.key to it.value }
+                }
+                pages = merged
+            }
+    }
+
+    // Authenticated thumbnails for cloud-only tiles.
+    val remoteAuth by produceState<RemoteAuth?>(null, engine) {
+        val e = engine ?: return@produceState
+        while (true) {
+            value = try { withContext(Dispatchers.IO) { e.remoteAuth() } } catch (_: Throwable) { null }
+            delay(if (value == null) 20_000L else 40 * 60_000L)
+        }
+    }
+
+    val hasPending = (status?.pending?.toInt() ?: 0) > 0
+    val rotation = rememberSyncRotation(active = hasPending && status?.phase != Phase.WAITING)
+    val selectionMode = selected.isNotEmpty()
+
+    BackHandler(enabled = selectionMode) { selected = emptyMap() }
+
+    fun toggle(item: MediaItem) {
+        selected = if (selected.containsKey(item.id)) selected - item.id else selected + (item.id to item)
+    }
+
     Box(Modifier.fillMaxSize()) {
-        PullToRefreshWrapper(onRefresh = { reload(force = true) }) {
+        PullToRefreshWrapper(onRefresh = { scanAndRefresh(reconcile = true) }) {
             when {
-                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                engine == null && !loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.onBackground)
                 }
-                displayItems.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                loaded && layout.total == 0 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("No photos or videos found", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                else -> LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Fixed(3),
-                    contentPadding = PaddingValues(bottom = 96.dp, start = 2.dp, end = 2.dp, top = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    rows.forEach { row ->
-                        when (row) {
-                            is GalleryRow.Header -> item(span = { GridItemSpan(maxLineSpan) }) {
+                else -> {
+                    val gap = 3.dp
+                    val corner = when (columns) { 2 -> 16.dp; 3 -> 11.dp; 4 -> 8.dp; else -> 5.dp }
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Fixed(columns),
+                        contentPadding = PaddingValues(start = gap, end = gap, top = 48.dp, bottom = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(gap),
+                        verticalArrangement = Arrangement.spacedBy(gap),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pinchToChangeDensity { delta -> columns = (columns + delta).coerceIn(2, 5).also { prefs(appContext).edit().putInt("columns", it).apply() } }
+                    ) {
+                        items(
+                            count = layout.flatCount,
+                            key = { layout.key(it) },
+                            span = { GridItemSpan(if (layout.isHeader(it)) maxLineSpan else 1) },
+                            contentType = { if (layout.isHeader(it)) 0 else 1 }
+                        ) { flat ->
+                            if (layout.isHeader(flat)) {
                                 Text(
-                                    text = row.label,
+                                    text = layout.sections[layout.sectionOf(flat)].label,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                                    modifier = Modifier.animateItemPlacement().padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 6.dp)
                                 )
-                            }
-                            is GalleryRow.Media -> item(key = keyOf(row.display)) {
-                                val key = keyOf(row.display)
-                                val isSelected = selected.contains(key)
-                                GalleryThumbnail(
-                                    display = row.display,
-                                    backupStateStore = backupStateStore,
-                                    isSelected = isSelected,
-                                    selectionMode = selected.isNotEmpty(),
+                            } else {
+                                val idx = layout.itemIndex(flat)
+                                val item = pages[idx / PAGE]?.getOrNull(idx % PAGE)
+                                MediaTile(
+                                    item = item,
+                                    corner = corner,
+                                    selected = item != null && selected.containsKey(item.id),
+                                    selectionMode = selectionMode,
+                                    rotation = rotation,
+                                    auth = remoteAuth,
+                                    thumbPx = if (columns <= 2) 512 else 320,
+                                    modifier = Modifier.animateItemPlacement(),
                                     onClick = {
-                                        if (selected.isNotEmpty()) {
-                                            selected = if (isSelected) selected - key else selected + key
-                                        } else {
-                                            openedItem = row.display
-                                        }
+                                        if (item != null) if (selectionMode) toggle(item) else openedItem = item
                                     },
-                                    onLongClick = {
-                                        selected = if (isSelected) selected - key else selected + key
-                                    }
+                                    onLongClick = { if (item != null) toggle(item) }
                                 )
                             }
                         }
@@ -233,16 +330,37 @@ fun GalleryScreen(
             }
         }
 
-        if (!loading && displayItems.isNotEmpty()) {
-            FastScrollSlider(
-                rows = rows,
+        if (loaded && layout.total > 0) {
+            FastScroller(
+                layout = layout,
                 gridState = gridState,
-                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp)
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(top = 48.dp, bottom = 8.dp)
             )
         }
 
+        // Slim "Backing up" pill, like Google Photos: only while there is something to say.
+        val st = status
         AnimatedVisibility(
-            visible = selected.isNotEmpty(),
+            visible = st != null && (st.pending.toInt() > 0) && !selectionMode,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                SyncArrows(rotation = rotation, size = 14.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+                Text(EngineHolder.describe(st), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        AnimatedVisibility(
+            visible = selectionMode,
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -250,151 +368,241 @@ fun GalleryScreen(
             Row(
                 modifier = Modifier
                     .padding(16.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(28.dp))
                     .background(MaterialTheme.colorScheme.onBackground)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val selectedLocal = displayItems.filterIsInstance<GalleryDisplayItem.Local>()
-                    .filter { keyOf(it).let { k -> selected.contains(k) } }
+                val items = selected.values.toList()
 
                 GalleryBatchAction(icon = Icons.Default.CloudUpload, label = "Back up now", busy = busy) {
-                    busy = true
-                    scope.launch {
-                        for (display in selectedLocal) {
-                            val item = display.item
-                            val result = fileRepository.uploadFile(remotePathFor(item), item.file)
-                            if (result.isSuccess) {
-                                backupStateStore.markBackedUp(item.file.absolutePath, item.lastModified)
-                                backupStateStore.addUploadedBytes(item.sizeBytes)
-                            }
-                        }
-                        busy = false
-                        selected = emptySet()
-                    }
+                    engine?.syncNow()
+                    selected = emptyMap()
                 }
                 GalleryBatchAction(icon = Icons.Default.PhoneAndroid, label = "Delete from Phone", busy = busy) {
                     busy = true
                     scope.launch {
-                        for (display in selectedLocal) {
-                            val item = display.item
-                            if (backupStateStore.isBackedUp(item.file.absolutePath, item.lastModified)) {
-                                item.file.delete()
-                            }
+                        withContext(Dispatchers.IO) {
+                            // Only ever removes copies that are safely on the server.
+                            items.filter { it.onDevice && it.state == SyncState.SYNCED }.forEach { File(it.localPath).delete() }
                         }
                         busy = false
-                        selected = emptySet()
-                        reload(force = false)
+                        selected = emptyMap()
+                        scanAndRefresh(reconcile = false)
                     }
                 }
                 GalleryBatchAction(icon = Icons.Default.CloudOff, label = "Delete from Cloud", busy = busy) {
                     busy = true
                     scope.launch {
-                        for (display in selectedLocal) {
-                            val item = display.item
-                            val result = fileRepository.deleteFile(remotePathFor(item))
-                            if (result.isSuccess) {
-                                backupStateStore.unmarkBackedUp(item.file.absolutePath, item.lastModified)
-                            }
-                        }
+                        items.filter { it.state == SyncState.SYNCED }.forEach { fileRepository.deleteFile(it.remotePath) }
                         busy = false
-                        selected = emptySet()
+                        selected = emptyMap()
+                        scanAndRefresh(reconcile = true)
                     }
                 }
                 GalleryBatchAction(icon = Icons.Default.DeleteForever, label = "Delete Permanently", busy = busy) {
                     busy = true
                     scope.launch {
-                        for (display in selectedLocal) {
-                            val item = display.item
-                            fileRepository.deleteFile(remotePathFor(item))
-                            item.file.delete()
+                        items.forEach { if (it.state == SyncState.SYNCED) fileRepository.deleteFile(it.remotePath) }
+                        withContext(Dispatchers.IO) {
+                            items.filter { it.onDevice }.forEach { File(it.localPath).delete() }
+                            engine?.forget(items.map { it.localPath })
                         }
                         busy = false
-                        selected = emptySet()
-                        reload(force = false)
+                        selected = emptyMap()
+                        scanAndRefresh(reconcile = true)
                     }
                 }
             }
         }
     }
 
-    openedItem?.let { display ->
-        when (display) {
-            is GalleryDisplayItem.Local -> FullScreenMediaViewer(
-                item = display.item,
+    openedItem?.let { item ->
+        if (item.onDevice) {
+            val local = remember(item.id) { toLocal(item, forThumb = false) }
+            // The viewer reads sync state from BackupStateStore; mirror the engine's truth into it.
+            remember(item.id) {
+                if (item.state == SyncState.SYNCED) backupStateStore.markBackedUp(item.localPath, local.lastModified)
+                true
+            }
+            FullScreenMediaViewer(
+                item = local,
                 backupStateStore = backupStateStore,
                 fileRepository = fileRepository,
-                remotePath = remotePathFor(display.item),
+                remotePath = item.remotePath,
                 onDismiss = { openedItem = null },
-                onDeleted = { scope.launch { reload(force = false) } }
+                onDeleted = { scope.launch { scanAndRefresh(reconcile = true) } }
             )
-            is GalleryDisplayItem.CloudOnly -> CloudOnlyViewer(
-                display = display,
-                fileRepository = fileRepository,
-                backupStateStore = backupStateStore,
+        } else {
+            CloudOnlyViewer(
+                item = item,
+                engine = engine,
+                auth = remoteAuth,
                 onDismiss = { openedItem = null },
-                onDownloaded = { scope.launch { reload(force = false) } }
+                onRestored = { path ->
+                    MediaScannerConnection.scanFile(appContext, arrayOf(path), null, null)
+                    scope.launch {
+                        scanAndRefresh(reconcile = false)
+                        openedItem = item.copy(onDevice = true, state = SyncState.SYNCED)
+                    }
+                }
             )
         }
     }
 }
 
+// ------------------------------------------------------------------------------------------
+// Tile
+// ------------------------------------------------------------------------------------------
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MediaTile(
+    item: MediaItem?,
+    corner: androidx.compose.ui.unit.Dp,
+    selected: Boolean,
+    selectionMode: Boolean,
+    rotation: State<Float>,
+    auth: RemoteAuth?,
+    thumbPx: Int,
+    modifier: Modifier,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val scale by animateFloatAsState(if (selected) 0.86f else 1f, tween(160), label = "tile-scale")
+    val shape = RoundedCornerShape(if (selected) corner + 6.dp else corner)
+
+    Box(
+        modifier = modifier
+            .aspectRatio(1f)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .combinedClickable(enabled = item != null, onClick = onClick, onLongClick = onLongClick)
+    ) {
+        if (item != null) {
+            if (item.onDevice) {
+                val thumb by produceState<File?>(null, item.localPath, item.size) {
+                    value = thumbGate.withPermit { ThumbnailCache.getOrCreate(context, toLocal(item, forThumb = true)) }
+                }
+                thumb?.let {
+                    val request = remember(it) { ImageRequest.Builder(context).data(it).crossfade(140).build() }
+                    AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                }
+            } else if (auth != null && !item.isVideo) {
+                val url = "${auth.baseUrl}/thumb?path=${Uri.encode(item.remotePath)}&size=$thumbPx"
+                val request = remember(url, auth.bearer) {
+                    ImageRequest.Builder(context).data(url).addHeader("Authorization", auth.bearer)
+                        .memoryCacheKey("cloud:${item.remotePath}:$thumbPx").diskCacheKey("cloud:${item.remotePath}:$thumbPx")
+                        .crossfade(140).build()
+                }
+                AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+
+            if (item.isVideo) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(4.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+            }
+
+            // Sync marker: two small spinning arrows while this photo still has to be backed up.
+            val unsynced = item.onDevice && (item.state == SyncState.PENDING || item.state == SyncState.FAILED)
+            if (unsynced || !item.onDevice) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (unsynced) SyncArrows(rotation = rotation, size = 12.dp, color = Color.White)
+                    else Icon(Icons.Default.Cloud, contentDescription = "Cloud only", tint = Color.White, modifier = Modifier.size(12.dp))
+                }
+            }
+
+            if (selectionMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) Color.White else Color.Black.copy(alpha = 0.4f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (selected) Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryBatchAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, busy: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = !busy) {
+        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.background)
+    }
+}
+
+// ------------------------------------------------------------------------------------------
+// Cloud-only viewer
+// ------------------------------------------------------------------------------------------
+
 @Composable
 private fun CloudOnlyViewer(
-    display: GalleryDisplayItem.CloudOnly,
-    fileRepository: FileRepository,
-    backupStateStore: BackupStateStore,
+    item: MediaItem,
+    engine: Engine?,
+    auth: RemoteAuth?,
     onDismiss: () -> Unit,
-    onDownloaded: () -> Unit
+    onRestored: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var downloading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Box(
-            modifier = Modifier.fillMaxSize().background(Color.Black),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Default.Cloud, contentDescription = null, tint = Color.White, modifier = Modifier.size(64.dp))
+    Dialog(onDismissRequest = onDismiss) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            if (auth != null && !item.isVideo) {
+                val url = "${auth.baseUrl}/thumb?path=${Uri.encode(item.remotePath)}&size=1024"
+                val request = remember(url, auth.bearer) {
+                    ImageRequest.Builder(context).data(url).addHeader("Authorization", auth.bearer).crossfade(200).build()
+                }
+                AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp)
+            ) {
+                Text("Only on the cloud - not on this device", color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(12.dp))
-                Text(display.name, color = Color.White, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Only on the cloud - not on this device",
-                    color = Color.White.copy(alpha = 0.7f),
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Spacer(Modifier.height(20.dp))
                 Button(
+                    enabled = !downloading && engine != null,
                     onClick = {
                         downloading = true
                         errorMessage = null
                         scope.launch {
-                            val root = Environment.getExternalStorageDirectory()
-                            val relative = display.remotePath.removePrefix("Photos and Videos/")
-                            val destination = File(root, relative)
-                            val result = DownloadHelper.downloadToDevice(
-                                context, fileRepository, backupStateStore, display.remotePath, destination
-                            )
+                            val result = withContext(Dispatchers.IO) { runCatching { engine!!.restoreItem(item.id) } }
                             downloading = false
-                            result.onSuccess {
-                                onDownloaded()
-                                onDismiss()
-                            }.onFailure {
-                                errorMessage = it.message
-                            }
+                            result.onSuccess { onRestored(it) }.onFailure { errorMessage = it.message ?: "Download failed" }
                         }
-                    },
-                    enabled = !downloading
+                    }
                 ) {
                     if (downloading) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     } else {
                         Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Download to view")
+                        Text("Download to phone")
                     }
                 }
                 errorMessage?.let {
@@ -409,192 +617,97 @@ private fun CloudOnlyViewer(
     }
 }
 
-@Composable
-private fun GalleryBatchAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, busy: Boolean, onClick: () -> Unit) {
-    IconButton(onClick = onClick, enabled = !busy) {
-        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.background)
-    }
-}
+// ------------------------------------------------------------------------------------------
+// Interactions: pinch density + fast scroller
+// ------------------------------------------------------------------------------------------
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun GalleryThumbnail(
-    display: GalleryDisplayItem,
-    backupStateStore: BackupStateStore,
-    isSelected: Boolean,
-    selectionMode: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit
-) {
-    val context = LocalContext.current
-    var visible by remember { mutableStateOf(false) }
-    var thumbnailFile by remember(display) { mutableStateOf<java.io.File?>(null) }
-
-    val isLocal = display is GalleryDisplayItem.Local
-
-    // Reacts to BackupEvents so the checkmark appears the instant a file
-    // finishes uploading (from the foreground app, the worker, or the
-    // background service) - no rescan, no tab switch needed, just a cheap
-    // SharedPreferences read triggered by the shared event bus ticking.
-    val backupVersion by BackupEvents.version.collectAsState()
-    val backedUp = remember(display, backupVersion) {
-        when (display) {
-            is GalleryDisplayItem.Local -> backupStateStore.isBackedUp(display.item.file.absolutePath, display.item.lastModified)
-            is GalleryDisplayItem.CloudOnly -> true
-        }
-    }
-
-    LaunchedEffect(display) {
-        if (display is GalleryDisplayItem.Local) {
-            thumbnailFile = ThumbnailCache.getOrCreate(context, display.item)
-        }
-        visible = true
-    }
-
-    AnimatedVisibility(visible = visible, enter = fadeIn(animationSpec = tween(200))) {
-        Box(
-            modifier = Modifier
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(2.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-        ) {
-            when (display) {
-                is GalleryDisplayItem.Local -> {
-                    AsyncImage(
-                        model = thumbnailFile ?: Uri.fromFile(display.item.file),
-                        contentDescription = display.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    if (display.item.kind == MediaKind.VIDEO) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.Black.copy(alpha = 0.45f))
-                                .padding(4.dp)
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = "Video", tint = Color.White)
-                        }
-                    }
+/** Two-finger pinch: spread = fewer, bigger tiles; pinch in = more, smaller tiles. One step per gesture. */
+private fun Modifier.pinchToChangeDensity(onStep: (Int) -> Unit): Modifier = this.pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var zoom = 1f
+        var fired = false
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.changes.size >= 2) {
+                zoom *= event.calculateZoom()
+                if (!fired) {
+                    if (zoom > 1.25f) { onStep(-1); fired = true }
+                    else if (zoom < 0.8f) { onStep(+1); fired = true }
                 }
-                is GalleryDisplayItem.CloudOnly -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Cloud, contentDescription = "Cloud only", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+                event.changes.forEach { it.consume() } // don't scroll while pinching
             }
-
-            Row(
-                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (isLocal) {
-                    Icon(
-                        Icons.Default.PhoneAndroid,
-                        contentDescription = "On device",
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(Modifier.width(2.dp))
-                }
-                if (backedUp) {
-                    Icon(
-                        Icons.Default.CheckCircle,
-                        contentDescription = "Backed up",
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            }
-
-            if (selectionMode) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(4.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (isSelected) Color.White else Color.Black.copy(alpha = 0.4f))
-                        .size(20.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isSelected) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-        }
+        } while (event.changes.any { it.pressed })
     }
 }
 
 @Composable
-private fun FastScrollSlider(
-    rows: List<GalleryRow>,
-    gridState: LazyGridState,
-    modifier: Modifier = Modifier
-) {
+private fun FastScroller(layout: Layout, gridState: LazyGridState, modifier: Modifier = Modifier) {
     var dragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableStateOf(0f) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var trackHeight by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-
-    if (rows.isEmpty()) return
+    val scrolling = gridState.isScrollInProgress
+    var showHandle by remember { mutableStateOf(false) }
+    LaunchedEffect(scrolling, dragging) {
+        if (scrolling || dragging) showHandle = true else { delay(900); showHandle = false }
+    }
+    val handleAlpha by animateFloatAsState(if (showHandle) 1f else 0f, tween(200), label = "handle")
 
     Box(
         modifier = modifier
-            .width(28.dp)
-            .pointerInputVerticalDrag(
-                onDragStart = { dragging = true },
-                onDrag = { fraction ->
-                    dragFraction = fraction
-                    val targetIndex = (fraction * (rows.size - 1)).toInt().coerceIn(0, rows.size - 1)
-                    scope.launch { gridState.scrollToItem(targetIndex) }
-                },
-                onDragEnd = { dragging = false }
-            )
+            .width(36.dp)
+            .onSizeChanged { trackHeight = it.height }
+            .pointerInput(layout) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragging = true },
+                    onDragEnd = { dragging = false },
+                    onDragCancel = { dragging = false },
+                    onVerticalDrag = { change, _ ->
+                        val f = (change.position.y / size.height).coerceIn(0f, 1f)
+                        dragFraction = f
+                        val target = (f * (layout.flatCount - 1)).toInt().coerceIn(0, layout.flatCount - 1)
+                        scope.launch { gridState.scrollToItem(target) }
+                    }
+                )
+            }
     ) {
+        // Thumb position is read in the layout phase: no recomposition while scrolling.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 4.dp)
+                .offset {
+                    val handle = 40.dp.roundToPx()
+                    val usable = (trackHeight - handle).coerceAtLeast(0)
+                    val fraction = if (dragging) dragFraction
+                    else gridState.firstVisibleItemIndex / (layout.flatCount - 1).coerceAtLeast(1).toFloat()
+                    IntOffset(0, (fraction.coerceIn(0f, 1f) * usable).toInt())
+                }
+                .graphicsLayer { alpha = handleAlpha }
+                .width(5.dp)
+                .height(40.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f))
+        )
         AnimatedVisibility(
             visible = dragging,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 32.dp)
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 44.dp)
         ) {
-            val index = (dragFraction * (rows.size - 1)).toInt().coerceIn(0, rows.size - 1)
-            val label = (rows.getOrNull(index) as? GalleryRow.Header)?.label
-                ?: rows.take(index + 1).lastOrNull { it is GalleryRow.Header }?.let { (it as GalleryRow.Header).label }
-                ?: ""
+            val flat = (dragFraction * (layout.flatCount - 1)).toInt().coerceIn(0, layout.flatCount - 1)
+            val label = layout.sections.getOrNull(layout.sectionOf(flat))?.label.orEmpty()
             if (label.isNotEmpty()) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.onBackground)
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
                 ) {
-                    Text(label, color = MaterialTheme.colorScheme.background, style = MaterialTheme.typography.labelSmall)
+                    Text(label, color = MaterialTheme.colorScheme.background, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
     }
 }
-
-private fun Modifier.pointerInputVerticalDrag(
-    onDragStart: () -> Unit,
-    onDrag: (fraction: Float) -> Unit,
-    onDragEnd: () -> Unit
-): Modifier = this.then(
-    Modifier.pointerInput(Unit) {
-        var trackHeight = size.height.toFloat()
-        detectVerticalDragGestures(
-            onDragStart = { offset ->
-                trackHeight = size.height.toFloat()
-                onDragStart()
-                onDrag((offset.y / trackHeight).coerceIn(0f, 1f))
-            },
-            onDragEnd = { onDragEnd() },
-            onDragCancel = { onDragEnd() },
-            onVerticalDrag = { change, _ ->
-                onDrag((change.position.y / trackHeight).coerceIn(0f, 1f))
-            }
-        )
-    }
-)

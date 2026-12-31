@@ -1,18 +1,13 @@
 package com.infdev.storageclient.backup
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.os.Environment
-import com.infdev.storageclient.data.FileRepository
-import com.infdev.storageclient.data.NetworkClient
-import com.infdev.storageclient.data.SecureCredentialStore
-import com.infdev.storageclient.data.SessionRepository
-import com.infdev.storageclient.media.GalleryMerger
-import com.infdev.storageclient.media.MediaScanner
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import com.infdev.storageclient.engine.EngineHolder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import uniffi.storage_engine.Phase
+import kotlin.coroutines.coroutineContext
 
 data class BackupPassResult(
     val ranAt: Long = System.currentTimeMillis(),
@@ -21,127 +16,53 @@ data class BackupPassResult(
     val pendingCount: Int = 0,
     val totalCount: Int = 0,
     val hadFailure: Boolean = false,
-    val skippedReason: String? = null // e.g. "paused", "offline", "wrong network"
+    val skippedReason: String? = null // "paused", "offline", "wrong network", "not paired"
 )
 
 /**
- * The actual backup logic, shared by GalleryBackupWorker (periodic
- * WorkManager fallback) and BackgroundSyncService (continuous foreground
- * service) so both stay in sync and there's only one place this is
- * implemented.
- *
- * Reinstall-safe by design: before uploading anything, it fetches one
- * recursive listing of what's already on the server and skips re-uploading
- * any local file that's already there (matched by the same relative path
- * derivation used for uploads). This means reinstalling the app - which
- * wipes BackupStateStore's local "already uploaded" record - doesn't cause
- * duplicate uploads; the first backup pass after reinstall just quietly
- * re-marks everything already present as backed-up instead of re-sending it.
+ * Thin, bounded wrapper used by the periodic WorkManager fallback. All real work (scan,
+ * reconcile against the server, resumable chunked upload, retry/back-off, network policy)
+ * happens inside the Rust engine; this just kicks it and waits for it to go idle, blocked
+ * or for the time budget to run out. BackgroundSyncService does not use this - it lets the
+ * engine run continuously.
  */
 object BackupEngine {
 
-    private const val REMOTE_GALLERY_ROOT = "Photos and Videos"
+    private const val BUDGET_MS = 8 * 60_000L // stay inside WorkManager's ~10 min limit
 
-    private val _isRunning = MutableStateFlow(false)
-    /** True only while a backup pass is actively executing - whichever component (service or worker) is running it. */
-    val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+    suspend fun runBackupPass(context: Context): BackupPassResult = withContext(Dispatchers.IO) {
+        if (BackupPreferences(context).isPaused()) return@withContext BackupPassResult(skippedReason = "paused")
+        val engine = EngineHolder.get(context) ?: return@withContext BackupPassResult(skippedReason = "not paired")
 
-    suspend fun runBackupPass(context: Context): BackupPassResult {
-        _isRunning.value = true
-        try {
-            return runBackupPassInternal(context)
-        } finally {
-            _isRunning.value = false
-        }
-    }
+        EngineHolder.scan(context)
+        EngineHolder.startSync(context)
+        val before = engine.status().synced.toInt()
+        engine.syncNow()
 
-    private suspend fun runBackupPassInternal(context: Context): BackupPassResult {
-        val preferences = BackupPreferences(context)
-        if (preferences.isPaused()) {
-            return BackupPassResult(skippedReason = "paused")
-        }
-        if (preferences.getMode() == BackupMode.CELLULAR_ONLY && isOnWifi(context)) {
-            return BackupPassResult(skippedReason = "wrong network")
-        }
-
-        val credentialStore = SecureCredentialStore(context)
-        if (!credentialStore.isPaired()) {
-            return BackupPassResult(skippedReason = "not paired")
-        }
-
-        val networkClient = NetworkClient(credentialStore)
-        val session = SessionRepository(credentialStore, networkClient)
-        val fileRepository = FileRepository(networkClient, session)
-        val backupState = BackupStateStore(context)
-        val excludedFolders = ExcludedFoldersStore(context).getExcludedFolders()
-
-        val loginResult = session.login()
-        if (loginResult.isFailure) {
-            return BackupPassResult(skippedReason = "offline")
-        }
-
-        val rootPath = Environment.getExternalStorageDirectory().absolutePath
-        val allItems = MediaScanner.scanGalleryItems()
-        val items = allItems.filter { item ->
-            excludedFolders.none { folder -> item.file.absolutePath.startsWith("$folder/") }
-        }
-
-        val candidates = items.filter { !backupState.isBackedUp(it.file.absolutePath, it.lastModified) }
-        if (candidates.isEmpty()) {
-            return BackupPassResult(pendingCount = 0, totalCount = items.size)
-        }
-
-        // One recursive remote listing up front, reused for every candidate's
-        // duplicate check below - this is what makes reinstall-reconciliation
-        // and the general duplicate check cheap (one listing pass, not one
-        // network round-trip per file).
-        val remoteFiles = try {
-            GalleryMerger.listRemoteFilesRecursivePublic(fileRepository, REMOTE_GALLERY_ROOT)
-        } catch (e: Exception) {
-            emptyList()
-        }
-        val remotePaths = remoteFiles.map { it.path }.toHashSet()
-
-        var uploadedCount = 0
-        var skippedAlreadyOnServer = 0
-        var anyFailure = false
-
-        for (item in candidates) {
-            val relativeToRoot = item.file.absolutePath.removePrefix(rootPath).trimStart('/', '\\')
-            val remotePath = "$REMOTE_GALLERY_ROOT/$relativeToRoot".replace("\\", "/")
-
-            if (remotePaths.contains(remotePath)) {
-                // Already on the server (e.g. re-installed the app) - just record it, don't re-send.
-                backupState.markBackedUp(item.file.absolutePath, item.lastModified)
-                skippedAlreadyOnServer++
-                continue
+        val deadline = System.currentTimeMillis() + BUDGET_MS
+        var reason: String? = null
+        delay(1500) // let the worker thread pick up the wake-up
+        while (coroutineContext.isActive && System.currentTimeMillis() < deadline) {
+            val s = engine.status()
+            if (s.phase == Phase.WAITING) {
+                reason = when {
+                    s.waitingReason.contains("Wi-Fi") || s.waitingReason.contains("mobile") -> "wrong network"
+                    s.waitingReason.contains("paused") -> "paused"
+                    else -> "offline"
+                }
+                break
             }
-
-            val result = fileRepository.uploadFile(remotePath, item.file)
-            if (result.isSuccess) {
-                backupState.markBackedUp(item.file.absolutePath, item.lastModified)
-                backupState.addUploadedBytes(item.sizeBytes)
-                uploadedCount++
-            } else {
-                anyFailure = true
-            }
+            if (s.phase == Phase.IDLE && s.pending.toInt() == 0) break
+            if (s.phase == Phase.IDLE && s.failed.toInt() == s.pending.toInt()) break // only back-off retries left
+            delay(1000)
         }
-
-        val remainingPending = items.count { !backupState.isBackedUp(it.file.absolutePath, it.lastModified) }
-
-        return BackupPassResult(
-            uploadedCount = uploadedCount,
-            skippedAlreadyOnServer = skippedAlreadyOnServer,
-            pendingCount = remainingPending,
-            totalCount = items.size,
-            hadFailure = anyFailure
+        val s = engine.status()
+        BackupPassResult(
+            uploadedCount = (s.synced.toInt() - before).coerceAtLeast(0),
+            pendingCount = s.pending.toInt(),
+            totalCount = s.totalLocal.toInt(),
+            hadFailure = s.failed.toInt() > 0,
+            skippedReason = reason
         )
-    }
-
-    private fun isOnWifi(context: Context): Boolean {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = cm.activeNetwork ?: return false
-        val capabilities = cm.getNetworkCapabilities(network) ?: return false
-        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 }

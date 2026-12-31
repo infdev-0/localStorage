@@ -2,6 +2,7 @@ package com.infdev.storageclient.data
 
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 
@@ -125,5 +126,56 @@ class FileRepository(
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    // ---- Documents control (server-side scoped to its Documents folder) ----
+
+    private suspend inline fun <T> authed(block: (token: String, api: StorageApi) -> Result<T>): Result<T> {
+        val token = sessionRepository.getBearerToken()
+            ?: return Result.failure(IllegalStateException("Not logged in."))
+        return try {
+            block(token, networkClient.getWorkingApi())
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun httpError(what: String, code: Int): Exception = Exception(
+        when (code) {
+            403 -> "Deleting is disabled on the server."
+            413 -> "File is larger than the server's upload limit."
+            415 -> "Photos and videos go through the Gallery, not Documents."
+            409 -> "That name is already taken or the folder isn't empty."
+            else -> "$what failed: $code"
+        }
+    )
+
+    suspend fun documentsInfo(): Result<DocumentsInfo> = authed { t, api ->
+        val r = api.documentsInfo(t)
+        if (r.isSuccessful && r.body() != null) Result.success(r.body()!!)
+        else Result.failure(httpError("Info", r.code()))
+    }
+
+    suspend fun listDocuments(path: String = ""): Result<List<DocumentItem>> = authed { t, api ->
+        val r = api.listDocuments(t, path)
+        if (r.isSuccessful && r.body() != null) Result.success(r.body()!!.items)
+        else Result.failure(httpError("List", r.code()))
+    }
+
+    /** [path] is relative to the Documents folder, e.g. "Notes/todo.pdf". [body] is streamed. */
+    suspend fun uploadDocument(path: String, fileName: String, body: RequestBody): Result<Unit> = authed { t, api ->
+        val part = MultipartBody.Part.createFormData("file", fileName, body)
+        val r = api.uploadDocument(t, path, part)
+        if (r.isSuccessful) Result.success(Unit) else Result.failure(httpError("Upload", r.code()))
+    }
+
+    suspend fun mkdirDocument(path: String): Result<Unit> = authed { t, api ->
+        val r = api.mkdirDocument(t, MkdirRequest(path))
+        if (r.isSuccessful) Result.success(Unit) else Result.failure(httpError("Create folder", r.code()))
+    }
+
+    suspend fun deleteDocument(path: String): Result<Unit> = authed { t, api ->
+        val r = api.deleteDocument(t, DeleteRequest(path))
+        if (r.isSuccessful) Result.success(Unit) else Result.failure(httpError("Delete", r.code()))
     }
 }

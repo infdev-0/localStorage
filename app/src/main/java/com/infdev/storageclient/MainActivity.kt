@@ -61,6 +61,16 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        com.infdev.storageclient.engine.EngineHolder.inForeground = true
+    }
+
+    override fun onStop() {
+        com.infdev.storageclient.engine.EngineHolder.inForeground = false
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         // If the user just came back from the "All files access" settings screen,

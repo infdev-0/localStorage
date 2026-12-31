@@ -1,0 +1,14 @@
+
+# Rust engine build output + CI-produced native libs
+engine/target/
+app/src/main/jniLibs/
+
+# Secrets and runtime data - never commit
+.env
+*.env
+server/backend/data/
+**/data/credentials.json
+__pycache__/
+*.jks
+*.keystore
+local.properties

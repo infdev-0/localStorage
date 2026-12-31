@@ -18,14 +18,14 @@ import java.security.MessageDigest
  * even for large photo/video libraries.
  */
 object ThumbnailCache {
-    private const val TARGET_SIZE = 300 // px, long edge
+    private const val TARGET_SIZE = 400 // px, long edge
     private const val JPEG_QUALITY = 80
 
     private fun cacheDirFor(context: Context): File =
         File(context.cacheDir, "thumbnails").apply { mkdirs() }
 
     private fun keyFor(item: LocalMediaItem): String {
-        val raw = "${item.file.absolutePath}:${item.lastModified}"
+        val raw = "v2:${item.file.absolutePath}:${item.lastModified}"
         val digest = MessageDigest.getInstance("MD5").digest(raw.toByteArray())
         return digest.joinToString("") { "%02x".format(it) }
     }
@@ -67,9 +67,28 @@ object ThumbnailCache {
 
             val options = BitmapFactory.Options().apply { inSampleSize = sample }
             val full = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
-            scaleDown(full, targetSize)
+            scaleDown(applyExifRotation(file, full), targetSize)
         } catch (e: Exception) {
             null
+        }
+    }
+
+    /** Camera photos store rotation in EXIF; without this portrait shots would thumbnail sideways. */
+    private fun applyExifRotation(file: File, bitmap: Bitmap): Bitmap {
+        return try {
+            val degrees = when (android.media.ExifInterface(file.absolutePath)
+                .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> return bitmap
+            }
+            val m = android.graphics.Matrix().apply { postRotate(degrees) }
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)
+            if (rotated !== bitmap) bitmap.recycle()
+            rotated
+        } catch (e: Exception) {
+            bitmap
         }
     }
 

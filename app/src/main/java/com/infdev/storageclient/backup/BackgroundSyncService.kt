@@ -12,7 +12,13 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import com.infdev.storageclient.MainActivity
+import com.infdev.storageclient.engine.EngineHolder
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -22,7 +28,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 private const val NOTIFICATION_CHANNEL_ID = "background_sync_status"
 private const val NOTIFICATION_ID = 3001
-private const val IDLE_CHECK_INTERVAL_MS = 60_000L // how often it checks for new files while otherwise idle
+private const val SAFETY_SCAN_INTERVAL_MS = 10 * 60_000L // MediaStore observer handles new photos instantly; this is only a backstop
 
 /**
  * Keeps backup running continuously in the background via a genuine
@@ -48,7 +54,7 @@ class BackgroundSyncService : Service() {
         // covers backup, and the service will simply be restarted (START_STICKY)
         // or on next app open.
     }
-    private val scope = CoroutineScope(job + exceptionHandler)
+    private val scope = CoroutineScope(job + kotlinx.coroutines.Dispatchers.IO + exceptionHandler)
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     override fun onCreate() {
@@ -56,6 +62,7 @@ class BackgroundSyncService : Service() {
         try {
             createChannelIfNeeded()
             startForegroundCompat(buildNotification("Starting..."))
+            registerMediaObserver()
             scope.launch { runLoop() }
         } catch (e: Throwable) {
             // If foreground promotion itself fails (rare OEM/platform edge case),
@@ -67,6 +74,7 @@ class BackgroundSyncService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_WAKE) {
+            EngineHolder.applyConditions(applicationContext)
             wakeSignal.trySend(Unit)
         }
         return START_STICKY
@@ -75,42 +83,58 @@ class BackgroundSyncService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        try { contentResolver.unregisterContentObserver(mediaObserver) } catch (e: Throwable) {}
         job.cancel()
         super.onDestroy()
     }
 
+    /**
+     * The Rust engine runs its own upload thread; this loop only (1) triggers incremental
+     * scans - instantly when MediaStore reports a new photo, plus a slow safety net - and
+     * (2) mirrors engine status into the silent notification, updating it only when the
+     * text actually changes.
+     */
     private suspend fun runLoop() {
+        val ctx = applicationContext
+        EngineHolder.startSync(ctx)
+        var lastScan = 0L
+        var lastText = ""
         while (job.isActive) {
             try {
-                val preferences = BackupPreferences(applicationContext)
-
-                if (preferences.isPaused()) {
-                    updateNotification("Backup paused")
-                } else {
-                    updateNotification("Checking for changes...")
-                    val result = BackupEngine.runBackupPass(applicationContext)
-                    val statusText = when {
-                        result.skippedReason == "offline" -> "Server is offline, waiting for response"
-                        result.skippedReason == "wrong network" -> "Waiting for Wi-Fi"
-                        result.skippedReason == "not paired" -> "Not set up yet"
-                        result.uploadedCount > 0 -> "Backed up ${result.uploadedCount} item${if (result.uploadedCount == 1) "" else "s"}"
-                        result.pendingCount > 0 -> "${result.pendingCount} of ${result.totalCount} pending"
-                        else -> "All photos and videos backed up"
-                    }
-                    updateNotification(statusText)
+                val requested = scanRequested.getAndSet(false)
+                if (requested) delay(2500) // let the camera finish writing
+                val now = System.currentTimeMillis()
+                if (requested || lastScan == 0L || now - lastScan > SAFETY_SCAN_INTERVAL_MS) {
+                    EngineHolder.scan(ctx)
+                    lastScan = now
+                }
+                val text = EngineHolder.describe(EngineHolder.get(ctx)?.status())
+                if (text != lastText) {
+                    lastText = text
+                    updateNotification(text)
                 }
             } catch (e: Throwable) {
-                // One bad pass (transient network error, unexpected file-system
-                // state, etc.) shouldn't kill the whole loop - just try again
-                // next tick.
-                updateNotification("Retrying...")
+                // One bad tick must never kill the loop or the process.
             }
+            withTimeoutOrNull(if (lastText.startsWith("Backing up")) 2_000L else 15_000L) { wakeSignal.receive() }
+        }
+    }
 
-            // Wait for either the idle interval to elapse, or an explicit wake
-            // signal (pause/resume tapped, app opened) to check again sooner -
-            // this is what makes Pause/Resume feel instant instead of waiting
-            // up to a full minute for the next natural loop tick.
-            withTimeoutOrNull(IDLE_CHECK_INTERVAL_MS) { wakeSignal.receive() }
+    private val scanRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private val mediaObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            scanRequested.set(true)
+            wakeSignal.trySend(Unit)
+        }
+    }
+
+    private fun registerMediaObserver() {
+        try {
+            contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, mediaObserver)
+            contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, mediaObserver)
+        } catch (e: Throwable) {
+            // Falls back to the safety-net scan interval.
         }
     }
 

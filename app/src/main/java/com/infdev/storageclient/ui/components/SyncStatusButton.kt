@@ -1,11 +1,5 @@
 package com.infdev.storageclient.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
@@ -17,20 +11,16 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.work.WorkInfo
 import com.infdev.storageclient.backup.BackgroundSyncService
-import com.infdev.storageclient.backup.BackupEngine
-import com.infdev.storageclient.backup.BackupEvents
 import com.infdev.storageclient.backup.BackupPreferences
 import com.infdev.storageclient.backup.BackupStateStore
 import com.infdev.storageclient.backup.GalleryBackupWorker
+import com.infdev.storageclient.engine.EngineHolder
+import uniffi.storage_engine.Phase
+import uniffi.storage_engine.Route
 import com.infdev.storageclient.data.ConnectionType
-import com.infdev.storageclient.media.MediaScanner
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * Top-right cloud icon reflecting live backup state: spinning arrows while a
@@ -47,44 +37,28 @@ fun SyncStatusButton(backupStateStore: BackupStateStore, connectionType: Connect
     val preferences = remember { BackupPreferences(context) }
     var paused by remember { mutableStateOf(preferences.isPaused()) }
 
-    val workInfos by GalleryBackupWorker.observeWorkState(context)
-        .collectAsState(initial = emptyList())
-    val engineRunning by BackupEngine.isRunning.collectAsState()
-    val isRunning = engineRunning || workInfos.any { it.state == WorkInfo.State.RUNNING }
+    val status by EngineHolder.status.collectAsState()
+    val isRunning = status?.phase == Phase.SYNCING || status?.phase == Phase.RECONCILING
     val isOffline = connectionType == ConnectionType.OFFLINE
-
-    val infiniteTransition = rememberInfiniteTransition(label = "sync-spin")
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
-        label = "rotation"
-    )
-
-    val icon = when {
-        paused || isOffline -> Icons.Filled.CloudOff
-        isRunning -> Icons.Filled.CloudSync
-        else -> Icons.Filled.CloudDone
-    }
+    val showSpinner = isRunning && !paused && !isOffline
+    val rotation = rememberSyncRotation(active = showSpinner)
 
     IconButton(onClick = { showSheet = true }) {
-        Icon(
-            imageVector = icon,
-            contentDescription = "Backup status",
-            modifier = if (isRunning && !paused && !isOffline) Modifier.rotate(rotation) else Modifier
-        )
+        when {
+            showSpinner -> SyncArrows(rotation = rotation, size = 20.dp, color = MaterialTheme.colorScheme.onBackground, strokeWidth = 2.dp)
+            paused || isOffline -> Icon(Icons.Filled.CloudOff, contentDescription = "Backup status")
+            else -> Icon(Icons.Filled.CloudDone, contentDescription = "Backup status")
+        }
     }
 
     if (showSheet) {
         SyncStatusSheet(
-            backupStateStore = backupStateStore,
             connectionType = connectionType,
             paused = paused,
             onPausedChange = {
                 paused = it
                 preferences.setPaused(it)
-                // Nudge the running service to reflect the change within seconds
-                // instead of waiting for its next idle-interval tick.
+                EngineHolder.applyConditions(context)
                 BackgroundSyncService.wake(context)
                 if (!it) GalleryBackupWorker.runNow(context)
             },
@@ -96,49 +70,33 @@ fun SyncStatusButton(backupStateStore: BackupStateStore, connectionType: Connect
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SyncStatusSheet(
-    backupStateStore: BackupStateStore,
     connectionType: ConnectionType?,
     paused: Boolean,
     onPausedChange: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var pendingCount by remember { mutableStateOf<Int?>(null) }
-    var totalCount by remember { mutableStateOf(0) }
-    var totalUploadedBytes by remember { mutableStateOf(0L) }
     var showExcludedFolders by remember { mutableStateOf(false) }
-
-    // Re-checks whenever anything backs up/unbacks-up anywhere in the app
-    // (this sheet open or not), so the numbers here are always current
-    // without needing to close and reopen the sheet.
-    val backupVersion by BackupEvents.version.collectAsState()
-
-    LaunchedEffect(backupVersion) {
-        withContext(Dispatchers.IO) {
-            val items = MediaScanner.scanGalleryItems()
-            val pending = items.count { !backupStateStore.isBackedUp(it.file.absolutePath, it.lastModified) }
-            pendingCount = pending
-            totalCount = items.size
-            totalUploadedBytes = backupStateStore.getTotalUploadedBytes()
-        }
-    }
+    val status by EngineHolder.status.collectAsState()
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.padding(24.dp).fillMaxWidth()) {
             Text("Backup", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(4.dp))
             Text(
-                connectionStatusText(connectionType),
+                connectionStatusText(connectionType, status?.route),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(20.dp))
 
-            val pending = pendingCount
-            if (pending == null) {
+            val st = status
+            if (st == null) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             } else {
-                val backedUp = totalCount - pending
-                val progress = if (totalCount == 0) 1f else backedUp / totalCount.toFloat()
+                val total = st.totalLocal.toInt() - st.excluded.toInt()
+                val pending = st.pending.toInt()
+                val backedUp = (total - pending).coerceAtLeast(0)
+                val progress = if (total <= 0) 1f else backedUp / total.toFloat()
 
                 LinearProgressIndicator(
                     progress = { progress },
@@ -147,17 +105,24 @@ private fun SyncStatusSheet(
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
                 Spacer(Modifier.height(12.dp))
-                Text(
-                    if (pending == 0) "All photos and videos backed up"
-                    else "$pending of $totalCount remaining in queue",
-                    style = MaterialTheme.typography.bodyLarge
-                )
+                Text(EngineHolder.describe(st), style = MaterialTheme.typography.bodyLarge)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "$backedUp total items backed up · ${formatBytes(totalUploadedBytes)} uploaded",
+                    "$backedUp of $total on this phone backed up" +
+                        (if (st.failed.toInt() > 0) " · ${st.failed} will retry" else "") +
+                        (if (st.excluded.toInt() > 0) " · ${st.excluded} excluded" else ""),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (st.phase == Phase.SYNCING && st.currentPath.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        st.currentPath.substringAfterLast('/'),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
             }
 
             Spacer(Modifier.height(24.dp))
@@ -201,21 +166,11 @@ private fun SyncStatusSheet(
     }
 }
 
-private fun connectionStatusText(connectionType: ConnectionType?): String = when (connectionType) {
-    ConnectionType.LOCAL_WIFI -> "Server connected · Local WiFi"
-    ConnectionType.INTERNET -> "Server connected · Internet"
-    ConnectionType.OFFLINE -> "Server offline, waiting for response"
-    null -> "Checking connection..."
-}
-
-private fun formatBytes(bytes: Long): String {
-    val kb = bytes / 1024.0
-    val mb = kb / 1024.0
-    val gb = mb / 1024.0
-    return when {
-        gb >= 1 -> "%.2f GB".format(gb)
-        mb >= 1 -> "%.1f MB".format(mb)
-        kb >= 1 -> "%.1f KB".format(kb)
-        else -> "$bytes B"
-    }
+private fun connectionStatusText(connectionType: ConnectionType?, route: Route?): String = when {
+    route == Route.LAN -> "Server connected · Local WiFi"
+    route == Route.INTERNET -> "Server connected · Internet"
+    connectionType == ConnectionType.LOCAL_WIFI -> "Server connected · Local WiFi"
+    connectionType == ConnectionType.INTERNET -> "Server connected · Internet"
+    connectionType == ConnectionType.OFFLINE -> "Server offline, waiting for response"
+    else -> "Checking connection..."
 }

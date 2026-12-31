@@ -85,3 +85,43 @@ This is very likely the actual, complete fix - it explains "crashes on
 lock screen" precisely (the periodic worker can fire from the background
 at any time, killing the whole process including the visible UI,
 regardless of which screen is on top when it happens to run).
+
+
+---
+
+## Round 4 - Rust engine + Google-Photos-style Gallery + installers  (v test_3.0.0-rust)
+
+Status: code complete; **needs one CI run to compile the Android side** (see "Verified vs not").
+
+### What changed
+* `engine/` (new, Rust): SQLite media index, incremental scan (filename date -> EXIF -> mtime),
+  day-grouped timeline with Google-Photos labels (Today / Yesterday / "Mon, 23 Mar"), sync queue (newest first,
+  retry back-off), resumable 4 MiB-chunk upload, LAN->internet route probing, one-call server reconcile
+  (reinstall-safe), restore of cloud-only photos, network policy (Wi-Fi/cellular/paused). Exposed through UniFFI.
+* Kotlin side: `engine/EngineHolder.kt` (single owner + central status poller), `BackupEngine` (thin bounded wrapper
+  for the WorkManager fallback), `BackgroundSyncService` (MediaStore ContentObserver -> instant scan; notification
+  mirrors engine status), `GalleryScreen` rewritten on top of the engine (paged timeline, rounded tiles, pinch density
+  2-5 columns, fast scroller with date bubble, selection, cloud-only tiles via `/thumb`), `SyncArrows` (the two
+  spinning arrows - the only new glyph; drawn in Canvas, no asset).
+* Backend v2: `/tree`, `/upload/session` (resumable), `/thumb`, streamed `/upload`, `credentials.json` now 0600.
+* `server/`: backend + `install.ps1` / `install.sh` (+ uninstall).
+* CI: Rust toolchain, `cargo-ndk` arm64 build, bindings generated from the host build, then Gradle.
+  Gradle changes are additive only: `net.java.dev.jna:jna@aar`, `abiFilters arm64-v8a`.
+
+### Update the server first
+Copy `server/backend/*.py` over the old backend (or run the installer), then restart `StorageServer`.
+The new app needs `/tree` and `/upload/session`.
+
+### Verified vs not
+* Rust engine: 6 unit tests + end-to-end test against the real FastAPI server (upload, policy gating, reinstall
+  with no re-upload, cloud-only restore, bad credentials) - all pass on the host.
+* Backend v2: live test incl. interrupted + resumed upload.
+* Linux installer: ran for real in no-service mode (install, pair, serve, login, idempotent re-run); shellcheck clean.
+* NOT verified here: the Android compile (no SDK/Maven in the sandbox - only a Kotlin *parse* check), the Android
+  cross-compile of the Rust crate, the systemd paths, and **install.ps1 (no PowerShell available - reviewed by hand)**.
+
+## Round 5 (2026-12-31): Documents control + repo docs
+- DONE server: `documents.py` router (list/upload/mkdir/delete), config + `.env.example` switches; live test `test_docs.py` passed.
+- DONE app: `CloudDocumentsSheet.kt`, `StorageApi`/`FileRepository`/`Models` additions, button on Documents tab; `@DELETE`+body fixed with `@HTTP`.
+- DONE docs: README rewrite (old one in docs/CLIENT-OVERVIEW.md), CHANGELOG, LICENSE, CONTRIBUTING, `.github` templates, docs/DOCUMENTS.md. Version 3.1.0 (code 4).
+- NOT VERIFIED: Android compile (first CI run decides).
