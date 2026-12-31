@@ -10,6 +10,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - `docs/REMOTE-ACCESS.md` (free ways to reach the server without a domain) and a README with banner and architecture diagram.
 - Repo files: README rewrite, CONTRIBUTING, LICENSE, issue and PR templates, `docs/DOCUMENTS.md`.
 ### Fixed
+- Documents tab: header layout no longer makes `AnimatedVisibility` ambiguous (compile error).
 - Client delete calls used `@DELETE` with a body, which Retrofit rejects. Now `@HTTP(method = "DELETE", hasBody = true)`.
 
 ## [3.0.0] - 2026-12-30

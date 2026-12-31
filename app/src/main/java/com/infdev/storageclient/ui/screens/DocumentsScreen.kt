@@ -90,13 +90,15 @@ fun DocumentsScreen(
         if (refreshKey != 0) reload(force = false)
     }
 
-    Column(Modifier.fillMaxSize()) {
+    // Box layout (not Column): a ColumnScope receiver makes AnimatedVisibility below ambiguous.
+    Box(Modifier.fillMaxSize()) {
     // Allotted-directory control: add/delete non-media files in the server's Documents folder.
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
-        TextButton(onClick = { showCloud = true }) { Text("Cloud documents") }
-    }
+    TextButton(
+        onClick = { showCloud = true },
+        modifier = Modifier.align(Alignment.TopEnd).padding(horizontal = 8.dp)
+    ) { Text("Cloud documents") }
     if (showCloud) CloudDocumentsSheet(fileRepository) { showCloud = false }
-    Box(Modifier.weight(1f)) {
+    Box(Modifier.fillMaxSize().padding(top = 48.dp)) {
     PullToRefreshWrapper(onRefresh = { reload(force = true) }) {
         Box(Modifier.fillMaxSize()) {
             when {
