@@ -1,8 +1,14 @@
-name: Build server (Windows installer + Linux binary)
+name: Build server (Windows installer + Linux package)
 
+# Server only. Runs when server files change, on a version tag (which also publishes the release
+# files), or by hand. It never builds the Android app.
 on:
   workflow_dispatch:
   push:
+    branches: [ main, master ]
+    paths:
+      - 'server/**'
+      - '.github/workflows/build-server.yml'
     tags: [ 'v*' ]
 
 jobs:

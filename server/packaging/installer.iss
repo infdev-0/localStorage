@@ -18,10 +18,9 @@ OutputBaseFilename=localStorage-Setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesInstallIn64BitMode=x64
 ChangesEnvironment=yes
 UninstallDisplayName={#AppName}
-DisableProgramGroupPage=yes
 
 [Files]
 Source: "..\dist\localstorage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

@@ -51,7 +51,7 @@ fun MainAppScaffold(
     var freeText by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(connectionType) {
         freeText = if (connectionType == ConnectionType.OFFLINE || connectionType == null) null
-        else fileRepository.quota().getOrNull()?.let { formatBytes(it.free) + " free" }
+        else fileRepository.quota().getOrNull()?.let { formatStorageSize(it.free) + " free" }
     }
     val pagerState = rememberPagerState(pageCount = { AppTab.entries.size })
     val scope = rememberCoroutineScope()

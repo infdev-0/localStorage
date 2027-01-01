@@ -1,9 +1,28 @@
-name: Android CI
+name: Build Android APK
 
+# Android only. Changes that only touch the server, docs or tools do NOT start this build;
+# the Windows installer / Linux package have their own workflow (build-server.yml).
 on:
   push:
     branches: [ main, master ]
+    paths-ignore:
+      - 'server/**'
+      - 'docs/**'
+      - 'tools/**'
+      - '**.md'
+      - '**.txt'
+      - 'LICENSE'
+      - '.github/workflows/build-server.yml'
+      - '.github/ISSUE_TEMPLATE/**'
   pull_request:
+    paths-ignore:
+      - 'server/**'
+      - 'docs/**'
+      - 'tools/**'
+      - '**.md'
+      - '**.txt'
+      - '.github/workflows/build-server.yml'
+  workflow_dispatch:
 
 jobs:
   build:

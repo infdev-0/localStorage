@@ -1,6 +1,7 @@
 # PyInstaller spec - a folder build `localstorage/` (localstorage.exe inside on Windows).
 # Folder builds start instantly (no unpacking to a temp folder on every launch) and compress far
 # better than a one-file exe. Build from server/:   pyinstaller packaging/localstorage.spec --noconfirm
+import sys
 from pathlib import Path
 
 backend = str(Path(SPECPATH).parent / "backend")
@@ -21,4 +22,4 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="localstorage", console=True, upx=False)
-coll = COLLECT(exe, a.binaries, a.datas, strip=True, upx=False, name="localstorage")
+coll = COLLECT(exe, a.binaries, a.datas, strip=(sys.platform != "win32"), upx=False, name="localstorage")

@@ -191,11 +191,6 @@ class BackgroundSyncService : Service() {
     companion object {
         private const val ACTION_WAKE = "com.infdev.storageclient.ACTION_WAKE_SYNC"
 
-        /** Stop the keep-alive service (Settings -> Keep alive off). */
-        fun stop(context: Context) {
-            try { context.stopService(Intent(context, BackgroundSyncService::class.java)) } catch (_: Throwable) {}
-        }
-
         /** Start the service - safe to call even if already running (Android just reuses it). */
         /** Start the service - safe to call even if already running (Android just reuses it). Never throws - a failed start (rare OEM/Doze edge cases) degrades to the periodic WorkManager fallback instead of crashing the app. */
         fun start(context: Context) {
@@ -221,7 +216,7 @@ class BackgroundSyncService : Service() {
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, BackgroundSyncService::class.java))
+            try { context.stopService(Intent(context, BackgroundSyncService::class.java)) } catch (e: Throwable) {}
         }
     }
 }

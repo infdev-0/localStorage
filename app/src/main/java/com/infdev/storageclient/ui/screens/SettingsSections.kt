@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /** Bytes -> "12.4 GB". */
-fun formatBytes(bytes: Long): String {
+fun formatStorageSize(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
     val units = arrayOf("KB", "MB", "GB", "TB")
     var v = bytes.toDouble() / 1024
@@ -65,8 +65,8 @@ fun ServerStorageSection(fileRepository: FileRepository) {
             trackColor = MaterialTheme.colorScheme.surfaceVariant
         )
         Text(
-            if (q.limit != null) "${formatBytes(q.used)} used of ${formatBytes(q.limit)} allotted · ${formatBytes(q.free)} left"
-            else "${formatBytes(q.used)} used · no limit set · ${formatBytes(q.disk_free)} free on the server disk",
+            if (q.limit != null) "${formatStorageSize(q.used)} used of ${formatStorageSize(q.limit)} allotted · ${formatStorageSize(q.free)} left"
+            else "${formatStorageSize(q.used)} used · no limit set · ${formatStorageSize(q.disk_free)} free on the server disk",
             style = MaterialTheme.typography.bodyMedium
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -121,7 +121,7 @@ fun CacheSection() {
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
-    Text("Using ${formatBytes(used)} of ${limit} MB", style = MaterialTheme.typography.bodyMedium)
+    Text("Using ${formatStorageSize(used)} of ${limit} MB", style = MaterialTheme.typography.bodyMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (mb in CacheManager.OPTIONS_MB) {
             val label = if (mb >= 1024) "${mb / 1024} GB" else "$mb MB"
