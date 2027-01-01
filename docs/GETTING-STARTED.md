@@ -3,6 +3,7 @@
 Four steps, about 15 minutes.
 
 ## 1. Install the server on your PC
+Easiest: run the Windows installer or the Linux executable from the Releases page ([details](SERVER-INSTALL.md)). Or use the scripts below.
 **Windows** (PowerShell as normal user; it asks for admin itself):
 ```powershell
 cd server
@@ -24,8 +25,11 @@ Download the `.apk` from the repo's **Releases** page and install it on your pho
 
 ## 4. First launch
 1. Allow **All files access** when asked.
-2. Enter the API key, PIN, LAN address (`http://192.168.1.35:8000`) and tunnel address.
-3. Unlock with your fingerprint.
+2. Watch the short splash (tap to skip).
+3. Open the guide for your server type (Windows, Linux or Termux) if you have not set the server up yet.
+4. Enter the API key, PIN and your home network address, for example `http://192.168.1.35:8000`.
+5. Internet access is optional: leave it off to skip it and add it later in **Settings → Login details**.
+6. Unlock with your fingerprint.
 
 ## Everyday use
 | Tab | What to do |

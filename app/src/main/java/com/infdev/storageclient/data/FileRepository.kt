@@ -142,6 +142,7 @@ class FileRepository(
 
     private fun httpError(what: String, code: Int): Exception = Exception(
         when (code) {
+            507 -> "The server is out of allotted storage."
             403 -> "Deleting is disabled on the server."
             413 -> "File is larger than the server's upload limit."
             415 -> "Photos and videos go through the Gallery, not Documents."
@@ -177,5 +178,20 @@ class FileRepository(
     suspend fun deleteDocument(path: String): Result<Unit> = authed { t, api ->
         val r = api.deleteDocument(t, DeleteRequest(path))
         if (r.isSuccessful) Result.success(Unit) else Result.failure(httpError("Delete", r.code()))
+    }
+
+    // ---- Storage quota ----
+
+    suspend fun quota(): Result<QuotaInfo> = authed { t, api ->
+        val r = api.quota(t)
+        if (r.isSuccessful && r.body() != null) Result.success(r.body()!!)
+        else Result.failure(httpError("Quota", r.code()))
+    }
+
+    /** [limitGb] null or 0 = unlimited. */
+    suspend fun setQuota(limitGb: Double?): Result<QuotaInfo> = authed { t, api ->
+        val r = api.setQuota(t, QuotaRequest(limitGb))
+        if (r.isSuccessful && r.body() != null) Result.success(r.body()!!)
+        else Result.failure(httpError("Set limit", r.code()))
     }
 }

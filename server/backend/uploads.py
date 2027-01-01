@@ -22,6 +22,7 @@ from pathlib import Path
 from fastapi import HTTPException, status
 
 import config
+import quota
 import storage
 
 UPLOAD_DIR = config.DATA_DIR / "uploads"
@@ -56,6 +57,7 @@ def create(path: str, size: int, mtime: float | None) -> dict:
     # Already on the server with the same size -> nothing to do.
     if target.exists() and target.is_file() and target.stat().st_size == size:
         return {"id": sid, "offset": size, "done": True}
+    quota.check(size - (target.stat().st_size if target.exists() and target.is_file() else 0))
     part = _part(sid)
     if not _meta(sid).exists():
         _meta(sid).write_text(f"{path}\n{size}\n{'' if mtime is None else mtime}\n", encoding="utf-8")
@@ -83,6 +85,7 @@ def _finalize(sid: str) -> dict:
     if meta["mtime"]:
         os.utime(target, (meta["mtime"], meta["mtime"]))
     _meta(sid).unlink(missing_ok=True)
+    quota.invalidate()
     return {"id": sid, "offset": meta["size"], "done": True}
 
 

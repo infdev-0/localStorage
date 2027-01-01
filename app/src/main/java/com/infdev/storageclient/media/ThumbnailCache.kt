@@ -18,16 +18,26 @@ import java.security.MessageDigest
  * even for large photo/video libraries.
  */
 object ThumbnailCache {
-    private const val TARGET_SIZE = 400 // px, long edge
-    private const val JPEG_QUALITY = 80
+    private const val TARGET_SIZE = 320 // px, long edge: sharp on a phone grid, small on disk
+    private const val QUALITY = 76
+    private val writes = java.util.concurrent.atomic.AtomicInteger()
 
     private fun cacheDirFor(context: Context): File =
         File(context.cacheDir, "thumbnails").apply { mkdirs() }
 
     private fun keyFor(item: LocalMediaItem): String {
-        val raw = "v2:${item.file.absolutePath}:${item.lastModified}"
+        val raw = "v3:${item.file.absolutePath}:${item.lastModified}"
         val digest = MessageDigest.getInstance("MD5").digest(raw.toByteArray())
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Instant, non-suspending lookup so a tile can show its image on the very first frame (no blank flash). */
+    fun cachedFile(context: Context, item: LocalMediaItem): File? {
+        val f = File(cacheDirFor(context), "${keyFor(item)}.jpg")
+        if (!f.exists()) return null
+        // Mark as recently used for LRU trimming, but only occasionally (a write per tile would cost scroll time).
+        if (System.currentTimeMillis() - f.lastModified() > 24L * 3600 * 1000) f.setLastModified(System.currentTimeMillis())
+        return f
     }
 
     /**
@@ -48,10 +58,15 @@ object ThumbnailCache {
 
         bitmap ?: return@withContext null
 
-        FileOutputStream(outFile).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+        val tmp = File(outFile.parentFile, outFile.name + ".tmp")
+        FileOutputStream(tmp).use { out ->
+            // Lossy WebP is ~30% smaller than JPEG at the same quality (Android 11+); JPEG before that.
+            val format = if (android.os.Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.JPEG
+            bitmap.compress(format, QUALITY, out)
         }
         bitmap.recycle()
+        tmp.renameTo(outFile)
+        if (writes.incrementAndGet() % 50 == 0) trimTo(context, CacheManager.thumbShare(context))
         outFile
     }
 
@@ -61,7 +76,7 @@ object ThumbnailCache {
             BitmapFactory.decodeFile(file.absolutePath, bounds)
 
             var sample = 1
-            while (bounds.outWidth / sample > targetSize * 2 || bounds.outHeight / sample > targetSize * 2) {
+            while (bounds.outWidth / (sample * 2) >= targetSize && bounds.outHeight / (sample * 2) >= targetSize) {
                 sample *= 2
             }
 
@@ -96,7 +111,7 @@ object ThumbnailCache {
         return try {
             MediaMetadataRetriever().use { retriever ->
                 retriever.setDataSource(file.absolutePath)
-                val frame = retriever.frameAtTime ?: return null
+                val frame = retriever.getFrameAtTime(-1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
                 scaleDown(frame, TARGET_SIZE)
             }
         } catch (e: Exception) {
@@ -128,6 +143,19 @@ object ThumbnailCache {
     /** Total on-disk size of all cached thumbnails, for a settings/debug display if ever needed. */
     fun cacheSizeBytes(context: Context): Long =
         cacheDirFor(context).listFiles()?.sumOf { it.length() } ?: 0L
+
+    /** Deletes least-recently-used thumbnails until the folder is under [maxBytes]. */
+    fun trimTo(context: Context, maxBytes: Long) {
+        val files = cacheDirFor(context).listFiles()?.toMutableList() ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= maxBytes) return
+        files.sortBy { it.lastModified() }
+        for (f in files) {
+            if (total <= maxBytes * 0.9) break
+            total -= f.length()
+            f.delete()
+        }
+    }
 
     fun clearCache(context: Context) {
         cacheDirFor(context).listFiles()?.forEach { it.delete() }

@@ -68,8 +68,8 @@ object EngineHolder {
 
     private fun buildConfig(ctx: Context, cs: SecureCredentialStore) = Config(
         dbPath = File(ctx.filesDir, "media_index.db").absolutePath,
-        lanUrl = cs.getLanBaseUrl().orEmpty(),
-        remoteUrl = cs.getRemoteBaseUrl().orEmpty(),
+        lanUrl = com.infdev.storageclient.data.normalizeServerUrl(cs.getLanBaseUrl()).orEmpty(),
+        remoteUrl = com.infdev.storageclient.data.normalizeServerUrl(cs.getRemoteBaseUrl()).orEmpty(),
         apiKey = cs.getApiKey().orEmpty(),
         loginCode = cs.getLoginCode().orEmpty(),
         remoteRoot = REMOTE_ROOT,

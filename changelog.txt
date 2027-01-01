@@ -1,0 +1,52 @@
+localStorage 3.3.0-pre1  (pre-release)
+======================================
+
+This is a test build. Please report anything odd using the issue templates on GitHub.
+
+NEW
+---
+* Animated start. The logo builds itself from dots, the dots turn into 0s and 1s, and the
+  screen dissolves in pixel blocks into the lock screen (or the setup screen on first start).
+  Tap to skip.
+* Guided first-time setup. Three folding guides on the first screen explain how to set up the
+  server on Windows, Linux or an Android phone with Termux.
+* Internet access is now optional during setup. Leave it switched off to use the app on your home
+  network only; add an address later in Settings > Login details.
+* Android phone as a server (Termux): one script installs everything, and
+  "localstorage autostart enable" starts it when the phone boots (needs the Termux:Boot app).
+* Gallery: a date bubble now slides out next to the scroll handle while you scroll, and new
+  thumbnails resolve in small pixel blocks.
+* Small pressed-state animations across tiles, rows, cards and buttons.
+
+CHANGED
+-------
+* Smaller downloads. The Linux server package is a compressed folder of about 18 MB
+  (localstorage-linux-x86_64.tar.xz), down from 54 MB. It also starts faster.
+* The Windows installer now installs the same folder build, so the server starts faster and
+  uses less CPU at launch.
+* The setup screen no longer pre-fills a home address; type the address of your own server.
+
+FROM 3.2.0 (included in this pre-release)
+-----------------------------------------
+* Windows installer, Linux download and the "localstorage" command (init, start, stop, status,
+  quota, autostart, firewall).
+* Start on boot, low CPU and memory use.
+* Storage limit: allot space to localStorage and see what is left in the app.
+* The app opens when the server cannot be reached and shows "Offline".
+* Cache size limit (64 MB to 1 GB) and Clear cache.
+* Keep alive switch for the silent background notification.
+* Fixed: unlock failed with "Expected URL scheme 'http' or 'https' but no scheme was found
+  for /" when an address field was empty.
+
+UPGRADING
+---------
+* Server: install the new package over the old one, or replace the server\backend files and
+  restart the service. Your API key and PIN keep working.
+* App: install the new APK over the old one.
+
+KNOWN ISSUES
+------------
+* The Windows installer is not code-signed, so Windows SmartScreen shows a warning. Choose
+  "More info", then "Run anyway".
+* Termux setup takes several minutes the first time while Python libraries build.
+* Deleting files is permanent (there is no recycle bin).

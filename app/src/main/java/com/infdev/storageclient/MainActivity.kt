@@ -55,7 +55,12 @@ class MainActivity : FragmentActivity() {
         setContent {
             StorageClientTheme {
                 Surface(color = MaterialTheme.colorScheme.background) {
-                    AppRoot()
+                    // The real first screen is composed underneath; the splash dissolves away to reveal it.
+                    var splashDone by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+                    Box(Modifier.fillMaxSize()) {
+                        AppRoot()
+                        if (!splashDone) com.infdev.storageclient.ui.components.SplashHero { splashDone = true }
+                    }
                 }
             }
         }
@@ -134,7 +139,15 @@ class MainActivity : FragmentActivity() {
                                     com.infdev.storageclient.backup.BackgroundSyncService.start(applicationContext)
                                     screen = Screen.Browser
                                 }.onFailure {
-                                    errorMessage = it.message ?: "Login failed"
+                                    if (sessionRepository.lastFailureWasOffline) {
+                                        // Server unreachable: open anyway (local Gallery etc. still work).
+                                        // The header shows "offline" and we keep retrying in the background.
+                                        GalleryBackupWorker.schedule(applicationContext)
+                                        com.infdev.storageclient.backup.BackgroundSyncService.start(applicationContext)
+                                        screen = Screen.Browser
+                                    } else {
+                                        errorMessage = it.message ?: "Login failed"
+                                    }
                                 }
                             }
                         },
@@ -143,7 +156,15 @@ class MainActivity : FragmentActivity() {
                 }
             )
 
-            is Screen.Browser -> MainAppScaffold(
+            is Screen.Browser -> {
+                // While offline (no session token yet) keep trying to log in quietly.
+                LaunchedEffect(Unit) {
+                    while (!sessionRepository.isLoggedIn()) {
+                        kotlinx.coroutines.delay(8_000)
+                        sessionRepository.login()
+                    }
+                }
+                MainAppScaffold(
                 fileRepository = fileRepository,
                 backupStateStore = backupStateStore,
                 networkClient = networkClient,
@@ -152,7 +173,8 @@ class MainActivity : FragmentActivity() {
                     sessionRepository.logout()
                     screen = Screen.Locked
                 }
-            )
+                )
+            }
         }
     }
 

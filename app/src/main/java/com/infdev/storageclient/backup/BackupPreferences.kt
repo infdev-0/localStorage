@@ -35,7 +35,18 @@ class BackupPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_PAUSED, paused).apply()
     }
 
+    /**
+     * Keep-alive: runs the silent foreground notification so Android keeps the sync service alive.
+     * On by default; turn off to save a little battery (backup then relies on the 15-min WorkManager run).
+     */
+    fun isKeepAlive(): Boolean = prefs.getBoolean(KEY_KEEP_ALIVE, true)
+
+    fun setKeepAlive(on: Boolean) {
+        prefs.edit().putBoolean(KEY_KEEP_ALIVE, on).apply()
+    }
+
     companion object {
+        private const val KEY_KEEP_ALIVE = "keep_alive"
         private const val KEY_MODE = "backup_mode"
         private const val KEY_PAUSED = "backup_paused"
     }

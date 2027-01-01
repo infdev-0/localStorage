@@ -21,10 +21,10 @@ import com.infdev.storageclient.backup.BackupPreferences
 import com.infdev.storageclient.backup.GalleryBackupWorker
 import com.infdev.storageclient.data.SecureCredentialStore
 
-const val APP_BUILD_VERSION = "test_2.0.1-beta"
+const val APP_BUILD_VERSION = "3.3.0-pre1"
 
 @Composable
-fun SettingsScreen(credentialStore: SecureCredentialStore) {
+fun SettingsScreen(credentialStore: SecureCredentialStore, fileRepository: com.infdev.storageclient.data.FileRepository) {
     val context = LocalContext.current
     val preferences = remember { BackupPreferences(context) }
     var mode by remember { mutableStateOf(preferences.getMode()) }
@@ -67,6 +67,18 @@ fun SettingsScreen(credentialStore: SecureCredentialStore) {
             com.infdev.storageclient.engine.EngineHolder.applyConditions(context)
             GalleryBackupWorker.schedule(context)
         }
+
+        SectionDivider()
+
+        ServerStorageSection(fileRepository)
+
+        SectionDivider()
+
+        CacheSection()
+
+        SectionDivider()
+
+        KeepAliveSection()
 
         SectionDivider()
 

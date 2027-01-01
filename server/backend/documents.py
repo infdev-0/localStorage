@@ -18,10 +18,11 @@ import os
 import shutil
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
 
 import auth
 import config
+import quota
 import storage
 from models import DeleteRequest, MkdirRequest
 
@@ -105,13 +106,14 @@ def list_documents(path: str = ""):
 
 
 @router.post("/upload")
-def upload_document(path: str, file: UploadFile):
+def upload_document(path: str, file: UploadFile, request: Request):
     full_rel, target = _scoped(path)
     if full_rel == config.DOCUMENTS_FOLDER:
         raise _bad(400, "Give a file name.")
     _reject_media(target.name)
     if target.is_dir():
         raise _bad(409, "A folder with that name exists.")
+    quota.check(int(request.headers.get("content-length", "0") or 0))
     target.parent.mkdir(parents=True, exist_ok=True)
     limit = config.DOCUMENTS_MAX_UPLOAD_MB * 1024 * 1024
     tmp = target.with_name(target.name + ".part")
@@ -124,6 +126,7 @@ def upload_document(path: str, file: UploadFile):
                     raise _bad(413, f"File exceeds {config.DOCUMENTS_MAX_UPLOAD_MB} MB limit.")
                 out.write(chunk)
         os.replace(tmp, target)
+        quota.invalidate()
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -156,4 +159,5 @@ def delete_document(body: DeleteRequest):
         target.rmdir()
     else:
         target.unlink()
+    quota.invalidate()
     return {"status": "deleted", "path": body.path}

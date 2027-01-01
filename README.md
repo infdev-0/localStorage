@@ -35,7 +35,25 @@ black-and-white Android app with a Rust sync engine.**
 | **Security** | Biometric lock, API key + PIN login, JWT sessions, login rate limiting, path-traversal-safe storage |
 | **Access** | LAN or the internet via Cloudflare Tunnel; the app picks the fastest route |
 
-## What's new in 3.1: Documents control
+## What's new in 3.3 (pre-release)
+
+- **Animated start:** a splash where the logo builds itself from dots, turns into binary and dissolves into the lock screen.
+- **Guided setup:** the first screen has Windows, Linux and Termux server guides. Internet access is optional and can be added later in Settings.
+- **Android phone as a server** with Termux ([docs/SERVER-INSTALL.md](docs/SERVER-INSTALL.md)).
+- **Gallery date bubble** while scrolling and pixel-block thumbnail reveals.
+- Smaller server download (Linux package is about 18 MB).
+
+See [changelog.txt](changelog.txt) for the full list.
+
+## What's new in 3.2
+
+- **Windows installer and Linux executable** with a `localstorage` command line, start-on-boot and a light-on-resources runtime ([docs/SERVER-INSTALL.md](docs/SERVER-INSTALL.md)).
+- **Storage limit**: allot space to localStorage and see what is left in the app.
+- **Opens offline**, with a size-limited thumbnail cache you can resize or clear ([docs/APP-GUIDE.md](docs/APP-GUIDE.md)).
+- Smoother Gallery scrolling and small, quiet micro-interactions.
+- Fix: unlock no longer fails with *Expected URL scheme 'http' or 'https'* when an address field is blank.
+
+## Documents control (3.1)
 
 The Documents tab has a **Cloud documents** button. It opens a sheet that manages one
 allotted directory on your server (default `Documents/`):
@@ -53,6 +71,8 @@ Details and API: [docs/DOCUMENTS.md](docs/DOCUMENTS.md).
 | Guide | For |
 | --- | --- |
 | [Getting started](docs/GETTING-STARTED.md) | Install, pair, first launch, troubleshooting |
+| [Server install and CLI](docs/SERVER-INSTALL.md) | Windows exe, Linux binary, autostart, quota |
+| [App guide](docs/APP-GUIDE.md) | Offline mode, cache, settings |
 | [Upload to GitHub](docs/GITHUB-UPLOAD.md) | Push this repo to GitHub |
 | [Remote access without a domain](docs/REMOTE-ACCESS.md) | Tailscale and other free options |
 | [Documents control](docs/DOCUMENTS.md) | The allotted-folder feature and its API |
@@ -61,6 +81,10 @@ Details and API: [docs/DOCUMENTS.md](docs/DOCUMENTS.md).
 ## Quick start
 
 ### 1. Server (Windows or Linux)
+
+**Easiest:** download `localStorage-Setup-<version>.exe` (Windows) or `localstorage-linux-x86_64.tar.xz` (Linux) from [Releases](../../releases). See [docs/SERVER-INSTALL.md](docs/SERVER-INSTALL.md).
+
+**From source (needs Python):**
 
 ```powershell
 # Windows (PowerShell, from the repo folder)
@@ -101,6 +125,8 @@ Use **Tailscale** (free, private, no router changes) or a Cloudflare quick tunne
 | --- | --- | --- |
 | `STORAGE_ROOT` | none (set it) | Folder on the PC that the app can see |
 | `HOST` / `PORT` | `0.0.0.0` / `8000` | Bind address |
+| `STORAGE_QUOTA_GB` | `0` | Storage limit in GB (0 = unlimited) |
+| `WORKER_THREADS` / `LOW_PRIORITY` | `8` / `true` | Keep the server light on your PC |
 | `DOCUMENTS_FOLDER` | `Documents` | Allotted folder for the Documents control |
 | `DOCUMENTS_ALLOW_DELETE` | `true` | `false` makes Cloud documents add-only |
 | `DOCUMENTS_MAX_UPLOAD_MB` | `2048` | Per-file limit (`0` = unlimited) |
@@ -114,16 +140,6 @@ server/     FastAPI backend + Windows/Linux installers
 docs/       Feature docs
 .github/    CI workflow, issue and PR templates
 ```
-
-## Verification status
-
-| Part | Status |
-| --- | --- |
-| Backend (`/documents`, v2 upload, `/tree`, `/thumb`) | Live-tested against a running server |
-| Rust engine | Unit and end-to-end tests pass on Linux |
-| Linux installer | Tested in `--no-service` mode |
-| Windows installer, systemd, Cloudflare paths | **Not tested** here |
-| Android app | **Not compiled in the authoring environment**; CI builds it |
 
 ## Security notes
 

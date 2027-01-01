@@ -3,6 +3,7 @@ package com.infdev.storageclient.data
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -50,6 +51,8 @@ class NetworkClient(private val credentialStore: SecureCredentialStore) {
     private val _connectionType = MutableStateFlow<ConnectionType?>(null)
     val connectionType: StateFlow<ConnectionType?> = _connectionType.asStateFlow()
 
+    private fun normalizeUrl(raw: String?): String? = normalizeServerUrl(raw)
+
     private fun buildApi(baseUrl: String, client: OkHttpClient): StorageApi {
         val normalized = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
         return Retrofit.Builder()
@@ -67,8 +70,8 @@ class NetworkClient(private val credentialStore: SecureCredentialStore) {
      * treat it as "server offline" rather than a hard error.
      */
     suspend fun getWorkingApi(): StorageApi {
-        val lanUrl = credentialStore.getLanBaseUrl()
-        val remoteUrl = credentialStore.getRemoteBaseUrl()
+        val lanUrl = normalizeUrl(credentialStore.getLanBaseUrl())
+        val remoteUrl = normalizeUrl(credentialStore.getRemoteBaseUrl())
 
         if (lanUrl != null) {
             val lanApi = buildApi(lanUrl, lanProbeClient)
@@ -109,4 +112,23 @@ class NetworkClient(private val credentialStore: SecureCredentialStore) {
             // connectionType already set to OFFLINE inside getWorkingApi()
         }
     }
+}
+
+/**
+ * Cleans a user-entered address. Returns null for blank/invalid input so it is simply skipped
+ * (a blank field used to become "/" and crash Retrofit with "Expected URL scheme 'http' or
+ * 'https' but no scheme was found for /"). A missing scheme is filled in: plain http for
+ * IPs, localhost, ports and *.local / *.ts.net style private names, https otherwise.
+ */
+fun normalizeServerUrl(raw: String?): String? {
+    var u = raw?.trim().orEmpty().trimEnd('/')
+    if (u.isEmpty()) return null
+    if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) {
+        val host = u.substringBefore('/').substringBefore(':')
+        val plain = u.substringBefore('/').contains(':') ||
+            host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}""")) ||
+            host == "localhost" || host.endsWith(".local") || host.endsWith(".ts.net")
+        u = (if (plain) "http://" else "https://") + u
+    }
+    return if (u.toHttpUrlOrNull() != null) "$u/" else null
 }

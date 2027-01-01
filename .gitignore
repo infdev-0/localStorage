@@ -12,3 +12,5 @@ __pycache__/
 *.jks
 *.keystore
 local.properties
+server/dist/
+server/build/

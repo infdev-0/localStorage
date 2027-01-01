@@ -47,6 +47,12 @@ fun MainAppScaffold(
 ) {
     var showSettings by remember { mutableStateOf(false) }
     val connectionType by networkClient.connectionType.collectAsState()
+    // Remaining allotted storage, shown next to the connection label ("... · 120 GB free").
+    var freeText by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(connectionType) {
+        freeText = if (connectionType == ConnectionType.OFFLINE || connectionType == null) null
+        else fileRepository.quota().getOrNull()?.let { formatBytes(it.free) + " free" }
+    }
     val pagerState = rememberPagerState(pageCount = { AppTab.entries.size })
     val scope = rememberCoroutineScope()
 
@@ -87,7 +93,7 @@ fun MainAppScaffold(
                     title = {
                         Column {
                             LocalhostLogo()
-                            ConnectionStatusLabel(connectionType)
+                            ConnectionStatusLabel(connectionType, freeText)
                         }
                     },
                     navigationIcon = {
@@ -145,7 +151,7 @@ fun MainAppScaffold(
     ) { padding ->
         Box(modifier = Modifier.padding(padding).fillMaxSize()) {
             if (showSettings) {
-                SettingsScreen(credentialStore = credentialStore)
+                SettingsScreen(credentialStore = credentialStore, fileRepository = fileRepository)
             } else {
                 // Horizontal swipe between tabs - the TabRow above stays in sync via pagerState.
                 HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
@@ -181,19 +187,23 @@ fun MainAppScaffold(
 }
 
 @Composable
-private fun ConnectionStatusLabel(connectionType: ConnectionType?) {
+private fun ConnectionStatusLabel(connectionType: ConnectionType?, freeText: String?) {
     val label = when (connectionType) {
         ConnectionType.LOCAL_WIFI -> "Connected via Local WiFi"
         ConnectionType.INTERNET -> "Connected via Internet"
-        ConnectionType.OFFLINE -> "Server is offline, waiting for response"
+        ConnectionType.OFFLINE -> "Offline · showing what's on this phone"
         null -> "Connecting..."
     }
-    Text(
-        text = label,
-        fontSize = 11.sp,
-        fontWeight = if (connectionType == ConnectionType.OFFLINE) FontWeight.SemiBold else FontWeight.Normal,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
+    val full = if (freeText != null) "$label · $freeText" else label
+    // Quiet cross-fade when the status changes (connected <-> offline).
+    androidx.compose.animation.Crossfade(targetState = full, animationSpec = androidx.compose.animation.core.tween(220), label = "status") { text ->
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            fontWeight = if (connectionType == ConnectionType.OFFLINE) FontWeight.SemiBold else FontWeight.Normal,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }
 
 private fun iconFor(tab: AppTab) = when (tab) {

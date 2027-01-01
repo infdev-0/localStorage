@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import com.infdev.storageclient.ui.components.PixelReveal
+import com.infdev.storageclient.ui.components.pressScale
 import coil.request.ImageRequest
 import com.infdev.storageclient.backup.BackupStateStore
 import com.infdev.storageclient.data.FileRepository
@@ -472,24 +474,50 @@ private fun MediaTile(
     val context = LocalContext.current
     val scale by animateFloatAsState(if (selected) 0.86f else 1f, tween(160), label = "tile-scale")
     val shape = RoundedCornerShape(if (selected) corner + 6.dp else corner)
+    val pressSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     Box(
         modifier = modifier
             .aspectRatio(1f)
+            .pressScale(pressSource)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .combinedClickable(enabled = item != null, onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                enabled = item != null,
+                interactionSource = pressSource,
+                indication = null,
+                onClick = {
+                    if (selectionMode) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+                onLongClick = {
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
+            )
     ) {
         if (item != null) {
             if (item.onDevice) {
-                val thumb by produceState<File?>(null, item.localPath, item.size) {
-                    value = thumbGate.withPermit { ThumbnailCache.getOrCreate(context, toLocal(item, forThumb = true)) }
+                val local = remember(item.localPath, item.size, item.takenMs) { toLocal(item, forThumb = true) }
+                // initialValue = instant cache hit, so already-seen tiles never flash blank while scrolling.
+                val cachedAtStart = remember(local) { ThumbnailCache.cachedFile(context, local) }
+                val thumb by produceState<File?>(cachedAtStart, local) {
+                    if (value == null) value = thumbGate.withPermit { ThumbnailCache.getOrCreate(context, local) }
                 }
                 thumb?.let {
-                    val request = remember(it) { ImageRequest.Builder(context).data(it).crossfade(140).build() }
+                    val request = remember(it, thumbPx) {
+                        ImageRequest.Builder(context).data(it).size(thumbPx).crossfade(120).build()
+                    }
                     AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 }
+                // Newly generated thumbnail: resolve it in pixel blocks (cache hits skip this).
+                PixelReveal(
+                    active = thumb != null && cachedAtStart == null,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxSize()
+                )
             } else if (auth != null && !item.isVideo) {
                 val url = "${auth.baseUrl}/thumb?path=${Uri.encode(item.remotePath)}&size=$thumbPx"
                 val request = remember(url, auth.bearer) {
@@ -690,22 +718,39 @@ private fun FastScroller(layout: Layout, gridState: LazyGridState, modifier: Mod
                 .clip(RoundedCornerShape(50))
                 .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f))
         )
-        AnimatedVisibility(
-            visible = dragging,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 44.dp)
-        ) {
-            val flat = (dragFraction * (layout.flatCount - 1)).toInt().coerceIn(0, layout.flatCount - 1)
-            val label = layout.sections.getOrNull(layout.sectionOf(flat))?.label.orEmpty()
-            if (label.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.onBackground)
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Text(label, color = MaterialTheme.colorScheme.background, style = MaterialTheme.typography.labelLarge)
+        // Date showcase: a small bubble rides next to the handle whenever you scroll or drag.
+        // The label is derived, so it only recomposes when the month/day section actually changes.
+        val label by remember(layout) {
+            derivedStateOf {
+                val flat = if (dragging) (dragFraction * (layout.flatCount - 1)).toInt()
+                else gridState.firstVisibleItemIndex
+                layout.sections.getOrNull(layout.sectionOf(flat.coerceIn(0, (layout.flatCount - 1).coerceAtLeast(0))))?.label.orEmpty()
+            }
+        }
+        if (label.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .wrapContentWidth(Alignment.End, unbounded = true) // bubble is wider than the 36dp scroll track
+                    .padding(end = 18.dp)
+                    .offset {
+                        val handle = 40.dp.roundToPx()
+                        val usable = (trackHeight - handle).coerceAtLeast(0)
+                        val fraction = if (dragging) dragFraction
+                        else gridState.firstVisibleItemIndex / (layout.flatCount - 1).coerceAtLeast(1).toFloat()
+                        IntOffset(0, (fraction.coerceIn(0f, 1f) * usable).toInt() + (handle - 34.dp.roundToPx()) / 2)
+                    }
+                    .graphicsLayer {
+                        alpha = handleAlpha
+                        // slides in from the handle as it appears
+                        translationX = (1f - handleAlpha) * 16.dp.toPx()
+                    }
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.onBackground)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                androidx.compose.animation.Crossfade(targetState = label, animationSpec = tween(120), label = "date") { l ->
+                    Text(l, color = MaterialTheme.colorScheme.background, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
             }
         }

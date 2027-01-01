@@ -6,6 +6,10 @@ class SessionRepository(
 ) {
     private var sessionToken: String? = null
 
+    /** True when the last login failed only because the server could not be reached (not bad credentials). */
+    @Volatile var lastFailureWasOffline: Boolean = false
+        private set
+
     /**
      * Logs in using the stored api_key + login_code (only ever called after
      * a successful biometric check) and caches the session token in memory
@@ -22,6 +26,7 @@ class SessionRepository(
         return try {
             val api = networkClient.getWorkingApi()
             val response = api.login(LoginRequest(apiKey, loginCode))
+            lastFailureWasOffline = false
             if (response.isSuccessful && response.body() != null) {
                 sessionToken = response.body()!!.access_token
                 Result.success(Unit)
@@ -29,6 +34,8 @@ class SessionRepository(
                 Result.failure(Exception("Login failed: ${response.code()} ${response.errorBody()?.string()}"))
             }
         } catch (e: Exception) {
+            // Unreachable server / DNS / timeout / probe failure => offline, not a credentials problem.
+            lastFailureWasOffline = e is java.io.IOException || e is IllegalStateException || e is IllegalArgumentException
             Result.failure(e)
         }
     }

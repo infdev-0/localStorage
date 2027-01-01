@@ -38,6 +38,7 @@ import com.infdev.storageclient.media.MediaScanner
 import com.infdev.storageclient.media.ThumbnailCache
 import com.infdev.storageclient.media.openFileWithSystemPicker
 import com.infdev.storageclient.ui.components.PullToRefreshWrapper
+import com.infdev.storageclient.ui.components.pressScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -112,6 +113,7 @@ fun MusicScreen(
                         val isSelected = selected.contains(item.file.absolutePath)
                         val inSelectionMode = selected.isNotEmpty()
 
+                        val rowSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                         ListItem(
                             headlineContent = { Text(item.name) },
                             supportingContent = { Text(if (backedUp) "Already Backed Up" else "Not backed up") },
@@ -135,7 +137,9 @@ fun MusicScreen(
                                     )
                                 }
                             },
-                            modifier = Modifier.combinedClickable(
+                            modifier = Modifier.pressScale(rowSource, 0.985f).combinedClickable(
+                                interactionSource = rowSource,
+                                indication = null,
                                 onClick = {
                                     if (inSelectionMode) {
                                         selected = if (isSelected) selected - item.file.absolutePath

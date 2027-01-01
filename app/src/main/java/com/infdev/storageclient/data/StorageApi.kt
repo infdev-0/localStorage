@@ -9,6 +9,7 @@ import retrofit2.http.HTTP
 import retrofit2.http.Header
 import retrofit2.http.Multipart
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Part
 import retrofit2.http.Query
 
@@ -100,4 +101,15 @@ interface StorageApi {
         @Header("Authorization") bearerToken: String,
         @Body body: DeleteRequest
     ): Response<ResponseBody>
+
+    // ---- Storage quota ----
+
+    @GET("quota")
+    suspend fun quota(@Header("Authorization") bearerToken: String): Response<QuotaInfo>
+
+    @PUT("quota")
+    suspend fun setQuota(
+        @Header("Authorization") bearerToken: String,
+        @Body body: QuotaRequest
+    ): Response<QuotaInfo>
 }

@@ -1,0 +1,68 @@
+name: Build server (Windows installer + Linux binary)
+
+on:
+  workflow_dispatch:
+  push:
+    tags: [ 'v*' ]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r server/backend/requirements.txt pyinstaller
+      - name: Build localstorage (folder build)
+        run: pyinstaller server/packaging/localstorage.spec --noconfirm --distpath server/dist --workpath server/build
+      - name: Smoke test
+        run: server/dist/localstorage/localstorage.exe --version
+      - name: Build installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" server\packaging\installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: |
+            server/dist/localStorage-Setup-*.exe
+
+  linux:
+    runs-on: ubuntu-22.04   # older glibc => the binary runs on more distros
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build localstorage (Linux)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r server/backend/requirements.txt pyinstaller
+          pyinstaller server/packaging/localstorage.spec --noconfirm --distpath server/dist --workpath server/build
+          server/dist/localstorage/localstorage --version
+          tar -C server/dist -cJf server/dist/localstorage-linux-x86_64.tar.xz localstorage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-binary
+          path: server/dist/localstorage-linux-x86_64.tar.xz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/localStorage-Setup-*.exe
+            dist/localstorage-linux-x86_64.tar.xz

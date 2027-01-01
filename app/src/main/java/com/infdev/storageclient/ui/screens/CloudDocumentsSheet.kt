@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -69,7 +70,7 @@ private fun prettySize(b: Long?): String = when {
     else -> "%.1f MB".format(b / 1024.0 / 1024.0)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun CloudDocumentsSheet(fileRepository: FileRepository, onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -147,6 +148,7 @@ fun CloudDocumentsSheet(fileRepository: FileRepository, onDismiss: () -> Unit) {
                 else -> LazyColumn(Modifier.heightIn(max = 420.dp)) {
                     items(items, key = { it.path }) { doc ->
                         ListItem(
+                            modifier = Modifier.animateItemPlacement(),
                             headlineContent = {
                                 Text(if (doc.is_dir) doc.path + "/" else doc.path, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             },

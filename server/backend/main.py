@@ -7,19 +7,32 @@ See README.md for the full setup walkthrough (pairing, running as a service,
 Cloudflare Tunnel / router forwarding for internet access).
 """
 
-from fastapi import Depends, FastAPI, Request, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 import auth
 import config
 import documents
+import quota
 import storage
 import thumbs
 import uploads
 from models import CopyRequest, DeleteRequest, LoginRequest, MkdirRequest, MoveRequest, PairRequest, RenameRequest
 
-app = FastAPI(title="Personal Storage Server")
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    """Cap the worker-thread pool: fewer idle threads, lower memory, same speed for one phone."""
+    import anyio.to_thread
+
+    anyio.to_thread.current_default_thread_limiter().total_tokens = max(2, config.WORKER_THREADS)
+    yield
+
+
+app = FastAPI(title="Personal Storage Server", lifespan=_lifespan)
 app.include_router(documents.router)  # scoped Documents control (see documents.py)
 
 
@@ -66,9 +79,11 @@ def download_file(path: str):
 
 
 @app.post("/upload", dependencies=[Depends(auth.verify_token)])
-async def upload_file(path: str, file: UploadFile):
+async def upload_file(path: str, file: UploadFile, request: Request):
     """`path` is the destination relative path, e.g. "notes/todo.txt"."""
+    quota.check(int(request.headers.get("content-length", "0") or 0))
     size = storage.save_upload_stream(path, file.file)  # streamed, never fully in RAM
+    quota.invalidate()
     return {"status": "ok", "path": path, "size": size}
 
 
@@ -101,6 +116,27 @@ async def upload_session_append(sid: str, offset: int, request: Request):
     return await uploads.append(sid, offset, request.stream())
 
 
+# ---- Storage quota ------------------------------------------------------------------------
+
+class QuotaRequest(BaseModel):
+    limit_gb: float | None = None  # null or 0 = unlimited
+
+
+@app.get("/quota", dependencies=[Depends(auth.verify_token)])
+def get_quota():
+    """used / limit / free (bytes). `free` already accounts for the real disk space."""
+    return quota.summary()
+
+
+@app.put("/quota", dependencies=[Depends(auth.verify_token)])
+def set_quota(body: QuotaRequest):
+    if body.limit_gb is not None and body.limit_gb < 0:
+        raise HTTPException(status_code=400, detail="Limit cannot be negative.")
+    quota.set_limit(int(body.limit_gb * 1024**3) if body.limit_gb else None)
+    quota.invalidate()
+    return quota.summary()
+
+
 @app.get("/thumb", dependencies=[Depends(auth.verify_token)])
 def thumb(path: str, size: int = 320):
     return FileResponse(thumbs.get_thumb(path, size), media_type="image/jpeg",
@@ -110,6 +146,7 @@ def thumb(path: str, size: int = 320):
 @app.delete("/files", dependencies=[Depends(auth.verify_token)])
 def delete_file(body: DeleteRequest):
     storage.delete_path(body.path)
+    quota.invalidate()
     return {"status": "deleted", "path": body.path}
 
 

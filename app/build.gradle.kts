@@ -11,8 +11,8 @@ android {
         applicationId = "com.infdev.storageclient"
         minSdk = 26 // required for BiometricPrompt + EncryptedSharedPreferences
         targetSdk = 34
-        versionCode = 4
-        versionName = "test_3.1.0-docs"
+        versionCode = 6
+        versionName = "3.3.0-pre1"
 
         // The Rust engine (engine/) is built for 64-bit ARM only: every current phone.
         ndk {
