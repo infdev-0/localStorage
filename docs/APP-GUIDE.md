@@ -1,17 +1,33 @@
 # App guide
 
 ## First start
-1. **Splash.** The localStorage logo assembles from dots, turns into a stream of 0s and 1s, then dissolves in pixel blocks into the next screen. Tap to skip.
-2. **Setup** (first time only). Three folding guides, **Windows**, **Linux** and **Termux**, explain how to set up the server. Open the one you need, follow the steps, then enter:
-   - API key and PIN (shown once when the server was set up),
-   - your home network address, e.g. `http://192.168.1.35:8000`.
-3. **Internet access is optional.** Leave "Use it away from home too" switched off to skip it. You can add an address later in **Settings → Login details**. See [REMOTE-ACCESS.md](REMOTE-ACCESS.md) for free ways to get one.
-4. **Lock screen.** Unlock with your fingerprint.
+1. **Splash.** Face or fingerprint is offered while the logo animates. Unlock then and the digits turn into the Gallery. **Use password** asks for the phone's screen lock instead; the gear opens the login details.
+2. **Setup** (first time only). Tap **Scan QR code** and point at the code your server shows (`localstorage qr`). You can also paste the link or type the details. Add more servers here and give each a name.
+3. **Folders.** Choose which folders back up to which server. Nothing uploads before you continue.
+
+Internet access is optional. See [REMOTE-ACCESS.md](REMOTE-ACCESS.md).
+
+## Several servers
+The servers icon in the top bar shows each server and how it is connected (local network, internet, offline). Filled names are the ones shown in the Gallery; pick one, some, or **All photos**. **Use** switches the server that Music, Documents and Manage work with.
+
+## Photos
+Tap a photo for full screen on black. Swipe between photos, pinch or double-tap to zoom, drag down to close. **Info** shows the details.
+
+Three delete actions:
+
+| Action | Removes |
+| --- | --- |
+| From phone | The phone copy, only if it is already backed up |
+| From cloud | The server copy. The phone copy stays and is not uploaded again until you choose **Back up** |
+| Permanently | Both, after a confirmation |
+
+## Working offline
+Deleting, moving, renaming and creating folders take effect in the app at once and are sent to the server when it is reachable, even after the app is closed and reopened. Refused changes are listed on the **Backup** tab. Photos that could not upload are retried by the backup engine.
 
 ## Opening offline
 The app opens even when the server cannot be reached. The header says **Offline · showing what's on this phone**, your Gallery, Music and Documents lists still work, and the app quietly retries every few seconds. When the server answers, the header switches to **Connected** and shows the free space left. Pull down on a tab to refresh it.
 
-A wrong API key or PIN is different: that still shows a login error on the lock screen.
+A wrong API key or PIN shows a sign-in message after unlocking.
 
 ## Gallery and thumbnails
 - Thumbnails are made once, stored small (320 px, lossy WebP on Android 11+, JPEG before) and shown on the first frame the next time, so scrolling does not flash blank tiles.
@@ -19,14 +35,17 @@ A wrong API key or PIN is different: that still shows a login error on the lock 
 - Cloud-only photos use a size-limited disk cache of downloaded thumbnails.
 - Videos cache one preview frame only, never the video.
 
+## Backup tab
+Progress, **Back up now**, pause, Wi-Fi and mobile data switches, folder choice, and **Free up space**, which removes phone copies that every server they sync to has confirmed it holds.
+
 ## Settings
 | Section | What it does |
 | --- | --- |
-| Network rules | Wi-Fi only, cellular only, or both for backup |
-| **Server storage** | Used vs allotted space, set or remove the limit (GB) |
-| **Cache** | Limit: 64 MB, 128 MB, 256 MB (default), 512 MB, 1 GB. **Clear cache** empties it; thumbnails are rebuilt when needed |
-| **Keep alive** | Silent notification that keeps the sync service running. Turn off to save a little battery; backup then relies on the 15-minute background job |
-| Login details | API key, PIN, LAN and internet addresses. Blank or scheme-less addresses are handled safely (`192.168.1.35:8000` works) |
+| Servers | Add a server. **Show login details** needs face, fingerprint or screen lock; each server has one **Save** button |
+| Server storage | Used and allotted space (set on the server) |
+| Cache | Limit 64 MB to 1 GB, **Clear cache** |
+| Keep alive | Silent notification that keeps backup running |
+| Lock now | Back to the lock screen |
 
 ## Scrolling the Gallery
 A date bubble slides out next to the scroll handle whenever you scroll or drag, showing the day you are looking at. New thumbnails resolve in small pixel blocks instead of popping in; thumbnails you have seen before appear instantly.

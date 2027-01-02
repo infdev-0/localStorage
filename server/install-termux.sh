@@ -20,10 +20,11 @@ BACKEND="$HERE/backend"
 
 echo "==> Installing packages (a few minutes the first time)"
 pkg update -y
-pkg install -y python python-pillow rust binutils clang make libffi openssl
+pkg install -y python python-pip python-pillow rust binutils clang make libffi openssl
 
 echo "==> Installing Python libraries"
-pip install --upgrade pip
+# Never upgrade pip itself on Termux: it is managed by `pkg` and pip refuses to replace it.
+export ANDROID_API_LEVEL="${ANDROID_API_LEVEL:-$(getprop ro.build.version.sdk 2>/dev/null || echo 24)}"
 pip install -r "$BACKEND/requirements-termux.txt"
 
 # Make the command available as `localstorage`
@@ -35,12 +36,16 @@ WRAP
 chmod +x "$PREFIX/bin/localstorage"
 
 echo "==> Setting up"
-ARGS=(init --storage "$STORAGE")
-[ -n "$PIN" ] && ARGS+=(--pin "$PIN")
-[ -n "$QUOTA" ] && ARGS+=(--quota-gb "$QUOTA")
-localstorage "${ARGS[@]}"
+if [ -t 0 ] && [ -z "$PIN$QUOTA" ] && [ "$STORAGE" = "$HOME/localstorage-files" ]; then
+  localstorage setup          # asks for folder, storage limit and PIN, then shows the QR code
+else
+  ARGS=(init --storage "$STORAGE")
+  [ -n "$PIN" ] && ARGS+=(--pin "$PIN")
+  [ -n "$QUOTA" ] && ARGS+=(--quota-gb "$QUOTA")
+  localstorage "${ARGS[@]}"
+fi
 
 echo
 echo "Start it:            localstorage start"
+echo "Connect a phone:     localstorage qr"
 echo "Keep it running:     termux-wake-lock    (and install Termux:Boot, then: localstorage autostart enable)"
-echo "Phone address:       ifconfig  (wlan0)  ->  http://<address>:8000"

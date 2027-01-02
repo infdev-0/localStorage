@@ -22,6 +22,8 @@ param(
     [string]$StorageRoot = '',
     [int]$Port           = 0,
     [string]$Pin         = '',
+    [double]$QuotaGB     = -1,
+    [switch]$Console,
     [string]$Hostname    = '',
     [string]$TunnelName  = 'storage-tunnel',
     [switch]$NoService
@@ -123,6 +125,24 @@ New-Item -ItemType Directory -Force -Path $StorageRoot, (Join-Path $BackendDir '
 
 $ApiKey = $null
 $credFile = Join-Path $BackendDir 'data\credentials.json'
+$Cli = Join-Path $BackendDir 'localstorage_cli.py'
+Set-Content -Path (Join-Path $InstallDir 'localstorage.cmd') -Encoding ASCII -Value "@`"$VenvPython`" `"$Cli`" %*"
+$env:PORT = "$Port"
+
+# First run: a setup page in the browser (drive space, limit, PIN, QR). -Console asks here instead.
+if (-not (Test-Path $credFile) -and -not $env:CI) {
+    if (-not $Console -and -not $Pin -and $QuotaGB -lt 0) {
+        & $VenvPython $Cli setup --gui
+        if ($LASTEXITCODE -ne 0) { Fail 'setup was not completed' }
+        $GuiDone = $true
+        Get-Content $envFile | ForEach-Object { if ($_ -match '^STORAGE_ROOT=(.*)$') { $StorageRoot = $Matches[1] } }
+    } else {
+        & $VenvPython $Cli disks
+        if ($QuotaGB -lt 0) { $q = Read-Host 'Storage limit in GB (Enter = no limit)'; if ($q) { $QuotaGB = [double]$q } }
+        if (-not $Pin) { $Pin = Read-Host 'PIN, 6 or more digits (Enter = random)' }
+    }
+}
+if ($QuotaGB -ge 0) { & $VenvPython $Cli quota --set $QuotaGB | Out-Null }
 if (Test-Path $credFile) {
     Say 'Already paired - keeping existing API key and PIN'
 } else {
@@ -287,8 +307,13 @@ if ($ApiKey) {
     Write-Host ' Enter these in the app setup screen. They are shown ONCE:'
     Write-Host "   API key    : $ApiKey" -ForegroundColor Yellow
     Write-Host "   Login PIN  : $Pin" -ForegroundColor Yellow
+    $env:LOCALSTORAGE_API_KEY = $ApiKey; $env:LOCALSTORAGE_PIN = $Pin
+    & $VenvPython $Cli qr
+    Remove-Item Env:LOCALSTORAGE_API_KEY, Env:LOCALSTORAGE_PIN
+} elseif ($GuiDone) {
+    Write-Host ' Set up in the browser. Scan the QR code shown there with the app.'
 } else {
-    Write-Host " (already paired - to re-pair: delete $credFile and re-run)"
+    Write-Host " Already paired. Connect another phone: $InstallDir\localstorage.cmd qr"
 }
 Write-Host ''
 Write-Host " Manage: Get-Service LocalStorageServer | Restart-Service      logs: $LogDir"

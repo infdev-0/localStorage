@@ -11,6 +11,7 @@ class StorageApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        com.infdev.storageclient.data.Outbox.init(this)
         // Enforce the user's cache limit once per launch, off the main thread.
         Thread { CacheManager.trim(this) }.apply { priority = Thread.MIN_PRIORITY }.start()
     }

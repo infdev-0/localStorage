@@ -7,7 +7,14 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,6 +24,11 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.infdev.storageclient.backup.BackupStateStore
+import com.infdev.storageclient.backup.ExcludedFoldersStore
+import com.infdev.storageclient.ui.components.SplashHero
+import com.infdev.storageclient.ui.screens.FolderSyncScreen
+import com.infdev.storageclient.ui.screens.FullScreenDialog
+import com.infdev.storageclient.ui.screens.ServersSection
 import com.infdev.storageclient.backup.GalleryBackupWorker
 import com.infdev.storageclient.data.*
 import com.infdev.storageclient.ui.screens.MainAppScaffold
@@ -27,6 +39,7 @@ import kotlinx.coroutines.launch
 private sealed class Screen {
     object Permissions : Screen()
     object Setup : Screen()
+    object Folders : Screen()
     object Locked : Screen()
     object Browser : Screen()
 }
@@ -51,18 +64,28 @@ class MainActivity : FragmentActivity() {
         fileRepository = FileRepository(networkClient, sessionRepository)
         backupStateStore = BackupStateStore(applicationContext)
         biometricHelper = BiometricAuthHelper(this)
+        preferHighRefreshRate()
 
         setContent {
             StorageClientTheme {
                 Surface(color = MaterialTheme.colorScheme.background) {
-                    // The real first screen is composed underneath; the splash dissolves away to reveal it.
-                    var splashDone by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-                    Box(Modifier.fillMaxSize()) {
-                        AppRoot()
-                        if (!splashDone) com.infdev.storageclient.ui.components.SplashHero { splashDone = true }
-                    }
+                    AppRoot()
                 }
             }
+        }
+    }
+
+    /** Ask for the fastest refresh rate the screen offers at its current resolution. */
+    private fun preferHighRefreshRate() {
+        try {
+            @Suppress("DEPRECATION")
+            val display = windowManager.defaultDisplay
+            val current = display.mode
+            val best = display.supportedModes
+                .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
+                .maxByOrNull { it.refreshRate } ?: return
+            window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+        } catch (_: Throwable) {
         }
     }
 
@@ -88,92 +111,127 @@ class MainActivity : FragmentActivity() {
     private fun hasAllFilesAccess(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
 
+    private fun startBackup() {
+        GalleryBackupWorker.schedule(applicationContext)
+        com.infdev.storageclient.backup.BackgroundSyncService.start(applicationContext)
+        Outbox.kick()
+    }
+
+    private fun needsFolderChoice(): Boolean =
+        credentialStore.servers().any { !ExcludedFoldersStore(applicationContext, it.id).isConfirmed() }
+
+    private fun firstScreen(): Screen = when {
+        !hasAllFilesAccess() -> Screen.Permissions
+        !credentialStore.isPaired() -> Screen.Setup
+        needsFolderChoice() -> Screen.Folders
+        else -> Screen.Locked
+    }
+
     @Composable
     fun AppRoot() {
-        // Re-evaluate whenever permissionCheckTrigger changes (e.g. returning from Settings).
-        val trigger = permissionCheckTrigger
-        var screen by remember(trigger) {
-            mutableStateOf(
-                when {
-                    !hasAllFilesAccess() -> Screen.Permissions
-                    !credentialStore.isPaired() -> Screen.Setup
-                    else -> Screen.Locked
-                }
+        // The screen is kept across returns to the app; only leaving the permission page re-evaluates.
+        var screen by remember { mutableStateOf(firstScreen()) }
+        LaunchedEffect(permissionCheckTrigger) {
+            if (screen == Screen.Permissions && hasAllFilesAccess()) screen = firstScreen()
+        }
+        var splashDone by rememberSaveable { mutableStateOf(false) }
+        var unlocked by remember { mutableStateOf(false) }
+        var errorMessage by remember { mutableStateOf<String?>(null) }
+        var editLogin by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+
+        fun unlock(passwordOnly: Boolean) {
+            errorMessage = null
+            biometricHelper.authenticate(
+                passwordOnly = passwordOnly,
+                onSuccess = {
+                    // Open at once; signing in to the server happens behind the interface.
+                    unlocked = true
+                    screen = Screen.Browser
+                    startBackup()
+                    scope.launch {
+                        sessionRepository.login().onFailure {
+                            if (!sessionRepository.lastFailureWasOffline) {
+                                Toast.makeText(applicationContext, "Sign-in failed. Check this server's login details.", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                },
+                onError = { errorMessage = it }
             )
         }
-        var errorMessage by remember { mutableStateOf<String?>(null) }
-        var loading by remember { mutableStateOf(false) }
 
-        when (screen) {
-            is Screen.Permissions -> PermissionScreen(
-                onGrantClick = {
-                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                    startActivity(intent)
-                }
-            )
+        fun editDetails() {
+            biometricHelper.authenticate(onSuccess = { editLogin = true }, onError = { errorMessage = it })
+        }
 
-            is Screen.Setup -> SetupScreen(
-                onSave = { apiKey, loginCode, lanUrl, remoteUrl ->
-                    credentialStore.saveCredentials(apiKey, loginCode, lanUrl, remoteUrl)
-                    GalleryBackupWorker.schedule(applicationContext)
-                    com.infdev.storageclient.backup.BackgroundSyncService.start(applicationContext)
-                    screen = Screen.Locked
-                }
-            )
+        // Face or fingerprint is offered while the splash is still playing.
+        LaunchedEffect(Unit) { if (screen == Screen.Locked) unlock(false) }
 
-            is Screen.Locked -> LockedScreen(
-                errorMessage = errorMessage,
-                loading = loading,
-                onUnlockClick = {
-                    errorMessage = null
-                    biometricHelper.authenticate(
-                        onSuccess = {
-                            loading = true
-                            lifecycleScope.launch {
-                                val result = sessionRepository.login()
-                                loading = false
-                                result.onSuccess {
-                                    GalleryBackupWorker.schedule(applicationContext)
-                                    com.infdev.storageclient.backup.BackgroundSyncService.start(applicationContext)
-                                    screen = Screen.Browser
-                                }.onFailure {
-                                    if (sessionRepository.lastFailureWasOffline) {
-                                        // Server unreachable: open anyway (local Gallery etc. still work).
-                                        // The header shows "offline" and we keep retrying in the background.
-                                        GalleryBackupWorker.schedule(applicationContext)
-                                        com.infdev.storageclient.backup.BackgroundSyncService.start(applicationContext)
-                                        screen = Screen.Browser
-                                    } else {
-                                        errorMessage = it.message ?: "Login failed"
-                                    }
-                                }
-                            }
-                        },
-                        onError = { message -> errorMessage = message }
+        Box(Modifier.fillMaxSize()) {
+            when (screen) {
+                Screen.Permissions -> PermissionScreen {
+                    startActivity(
+                        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
                     )
                 }
-            )
 
-            is Screen.Browser -> {
-                // While offline (no session token yet) keep trying to log in quietly.
-                LaunchedEffect(Unit) {
-                    while (!sessionRepository.isLoggedIn()) {
-                        kotlinx.coroutines.delay(8_000)
-                        sessionRepository.login()
-                    }
-                }
-                MainAppScaffold(
-                fileRepository = fileRepository,
-                backupStateStore = backupStateStore,
-                networkClient = networkClient,
-                credentialStore = credentialStore,
-                onLock = {
-                    sessionRepository.logout()
-                    screen = Screen.Locked
-                }
+                Screen.Setup -> SetupScreen(
+                    credentialStore = credentialStore,
+                    firstRun = true,
+                    onDone = { screen = Screen.Folders }
                 )
+
+                Screen.Folders -> FolderSyncScreen {
+                    startBackup()
+                    screen = Screen.Locked
+                    unlock(false)
+                }
+
+                Screen.Locked -> LockedScreen(errorMessage, { unlock(false) }, { unlock(true) }, { editDetails() })
+
+                Screen.Browser -> {
+                    // While offline (no session token yet) keep trying to sign in quietly.
+                    LaunchedEffect(Unit) {
+                        while (true) {
+                            kotlinx.coroutines.delay(8_000)
+                            if (!sessionRepository.isLoggedIn()) sessionRepository.login()
+                        }
+                    }
+                    MainAppScaffold(
+                        fileRepository = fileRepository,
+                        backupStateStore = backupStateStore,
+                        networkClient = networkClient,
+                        credentialStore = credentialStore,
+                        onLock = {
+                            sessionRepository.logout()
+                            unlocked = false
+                            screen = Screen.Locked
+                        },
+                        onActiveChanged = { scope.launch { sessionRepository.login() } }
+                    )
+                }
+            }
+
+            if (!splashDone) {
+                SplashHero(unlocked = unlocked) { splashDone = true }
+                if (!unlocked && (screen == Screen.Locked || screen == Screen.Browser)) {
+                    UnlockButtons(
+                        Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp),
+                        { unlock(true) }, { editDetails() }
+                    )
+                }
+            }
+        }
+
+        if (editLogin) {
+            FullScreenDialog({ editLogin = false }) {
+                Column(Modifier.statusBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp)) {
+                    ServersSection(credentialStore) { sessionRepository.logout() }
+                    TextButton(onClick = { editLogin = false }) { Text("Done") }
+                }
             }
         }
     }
@@ -198,26 +256,33 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    /** Small white "Use password" button plus a gear for the login details. */
     @Composable
-    fun LockedScreen(errorMessage: String?, loading: Boolean, onUnlockClick: () -> Unit) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text("Storage is locked", style = MaterialTheme.typography.headlineSmall)
-            Spacer(modifier = Modifier.height(16.dp))
-
-            if (loading) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.onBackground)
-            } else {
-                Button(onClick = onUnlockClick) { Text("Unlock") }
+    private fun UnlockButtons(modifier: Modifier, onPassword: () -> Unit, onSettings: () -> Unit) {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = onPassword,
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+            ) { Text("Use password") }
+            IconButton(onClick = onSettings) {
+                Icon(Icons.Default.Settings, contentDescription = "Login details", tint = Color.White)
             }
+        }
+    }
 
-            errorMessage?.let {
+    @Composable
+    fun LockedScreen(errorMessage: String?, onUnlock: () -> Unit, onPassword: () -> Unit, onSettings: () -> Unit) {
+        Box(Modifier.fillMaxSize().padding(24.dp)) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Storage is locked", style = MaterialTheme.typography.headlineSmall)
                 Spacer(modifier = Modifier.height(16.dp))
-                Text(it, color = MaterialTheme.colorScheme.error)
+                Button(onClick = onUnlock) { Text("Unlock") }
+                errorMessage?.let {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
             }
+            UnlockButtons(Modifier.align(Alignment.BottomCenter).navigationBarsPadding(), onPassword, onSettings)
         }
     }
 }

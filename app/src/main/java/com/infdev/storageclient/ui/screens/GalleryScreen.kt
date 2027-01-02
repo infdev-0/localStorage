@@ -29,11 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.DeleteForever
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -49,8 +45,18 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.res.painterResource
+import com.infdev.storageclient.R
+import com.infdev.storageclient.data.OpType
+import com.infdev.storageclient.data.Outbox
+import com.infdev.storageclient.data.SecureCredentialStore
+import com.infdev.storageclient.engine.FreeSpace
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.infdev.storageclient.ui.components.PixelReveal
 import com.infdev.storageclient.ui.components.pressScale
@@ -121,6 +127,7 @@ private class Layout(val sections: List<Section>) {
 private object GalleryCache {
     var layout: Layout = Layout.EMPTY
     var pages: Map<Int, List<MediaItem>> = emptyMap()
+    var servers: Set<String> = emptySet()
     var lastScanAt: Long = 0L
 }
 
@@ -133,6 +140,55 @@ private fun toLocal(item: MediaItem, forThumb: Boolean): LocalMediaItem = LocalM
     lastModified = if (forThumb) item.takenMs + item.size else item.takenMs // thumb key changes if the file is edited
 )
 
+/** One server feeding the timeline. */
+private data class Source(val id: String, val name: String, val engine: Engine)
+
+/** Merged ids carry the server index in the low bits: rawId * 16 + index. */
+private const val ID_SLOTS = 16L
+
+/** Several servers shown together: the same file appears once, with the servers that hold it. */
+private class Merged(val layout: Layout, val pages: Map<Int, List<MediaItem>>, val holders: Map<String, List<String>>)
+
+private fun merge(sources: List<Source>): Merged {
+    val now = System.currentTimeMillis()
+    val offset = java.util.TimeZone.getDefault().getOffset(now).toLong()
+    val labels = HashMap<Long, String>()
+    val copies = LinkedHashMap<String, ArrayList<Pair<Source, MediaItem>>>()
+    sources.take(ID_SLOTS.toInt()).forEachIndexed { index, source ->
+        source.engine.sections(now).forEach { labels[it.day] = it.label }
+        FreeSpace.readAll(source.engine).forEach {
+            copies.getOrPut(it.remotePath) { ArrayList() }.add(source to it.copy(id = it.id * ID_SLOTS + index))
+        }
+    }
+    val holders = HashMap<String, List<String>>()
+    val items = copies.map { (path, list) ->
+        val best = (list.firstOrNull { it.second.onDevice } ?: list.first()).second
+        val synced = list.filter { it.second.state == SyncState.SYNCED || !it.second.onDevice }
+        if (synced.isNotEmpty()) holders[path] = synced.map { it.first.name }
+        val states = list.map { it.second.state }
+        val state = when {
+            SyncState.PENDING in states -> SyncState.PENDING
+            SyncState.FAILED in states -> SyncState.FAILED
+            SyncState.SYNCED in states -> SyncState.SYNCED
+            else -> SyncState.EXCLUDED
+        }
+        best.copy(state = state)
+    }.sortedByDescending { it.takenMs }
+
+    val sections = ArrayList<Section>()
+    var start = 0
+    while (start < items.size) {
+        val day = Math.floorDiv(items[start].takenMs + offset, 86_400_000L)
+        var end = start + 1
+        while (end < items.size && Math.floorDiv(items[end].takenMs + offset, 86_400_000L) == day) end++
+        val label = labels[day] ?: java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date(items[start].takenMs))
+        sections.add(Section(day = day, label = label, count = (end - start).toUInt(), start = start.toUInt()))
+        start = end
+    }
+    val pages = items.chunked(PAGE).mapIndexed { i, page -> i to page }.toMap()
+    return Merged(Layout(sections), pages, holders)
+}
+
 private fun prefs(context: Context) = context.getSharedPreferences("gallery_prefs", Context.MODE_PRIVATE)
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -140,6 +196,7 @@ private fun prefs(context: Context) = context.getSharedPreferences("gallery_pref
 fun GalleryScreen(
     backupStateStore: BackupStateStore,
     fileRepository: FileRepository,
+    shownIds: Set<String>,
     refreshKey: Int,
     onRefresh: () -> Unit
 ) {
@@ -147,18 +204,35 @@ fun GalleryScreen(
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
 
-    val engine by produceState<Engine?>(null) { value = withContext(Dispatchers.IO) { EngineHolder.get(appContext) } }
+    val sourcesState by produceState<List<Source>?>(null, shownIds) {
+        value = null
+        value = withContext(Dispatchers.IO) {
+            val store = SecureCredentialStore(appContext)
+            val ids = shownIds.ifEmpty { setOfNotNull(store.activeId()) }
+            store.servers().filter { it.id in ids }.mapNotNull { p ->
+                EngineHolder.get(appContext, p.id)?.let { Source(p.id, p.name, it) }
+            }
+        }
+    }
+    val sources = sourcesState.orEmpty()
+    val merged = sources.size > 1
     val status by EngineHolder.status.collectAsState()
 
-    var layout by remember { mutableStateOf(GalleryCache.layout) }
-    var pages by remember { mutableStateOf(GalleryCache.pages) }
-    var loaded by remember { mutableStateOf(GalleryCache.layout !== Layout.EMPTY) }
+    val sameServers = GalleryCache.servers == shownIds
+    var layout by remember(shownIds) { mutableStateOf(if (sameServers) GalleryCache.layout else Layout.EMPTY) }
+    var pages by remember(shownIds) { mutableStateOf(if (sameServers) GalleryCache.pages else emptyMap()) }
+    var loaded by remember(shownIds) { mutableStateOf(sameServers && GalleryCache.layout !== Layout.EMPTY) }
+    var holders by remember(shownIds) { mutableStateOf(mapOf<String, List<String>>()) }
     var generation by remember { mutableIntStateOf(0) }
 
     var columns by remember { mutableIntStateOf(prefs(appContext).getInt("columns", 3).coerceIn(2, 5)) }
-    var selected by remember { mutableStateOf(mapOf<Long, MediaItem>()) }
-    var openedItem by remember { mutableStateOf<MediaItem?>(null) }
+    var selected by remember(shownIds) { mutableStateOf(mapOf<Long, MediaItem>()) }
+    // Timeline position the viewer is near, so a refresh keeps that part loaded.
+    val viewerAt = remember { intArrayOf(0) }
+    var openedIndex by remember(shownIds) { mutableStateOf<Int?>(null) }
+    var openedBounds by remember { mutableStateOf<Rect?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     val gridState = rememberLazyGridState()
 
@@ -172,50 +246,81 @@ fun GalleryScreen(
 
     /** Re-reads day sections and the on-screen pages together, then swaps both in at once (no flicker). */
     suspend fun refresh() {
-        val e = engine ?: return
+        val from = sourcesState ?: return
         val range = visiblePageRange(layout)
-        val (newLayout, newPages) = try {
+        val opened = if (openedIndex != null) viewerAt[0] else null
+        val result = try {
             withContext(Dispatchers.IO) {
-                val lay = Layout(e.sections(System.currentTimeMillis()))
-                val maxPage = if (lay.total == 0) -1 else (lay.total - 1) / PAGE
-                val map = HashMap<Int, List<MediaItem>>()
-                for (p in range) if (p in 0..maxPage) map[p] = e.page((p * PAGE).toUInt(), PAGE.toUInt())
-                lay to map
+                when {
+                    from.isEmpty() -> Merged(Layout.EMPTY, emptyMap(), emptyMap())
+                    from.size > 1 -> merge(from)
+                    else -> {
+                        val e = from.first().engine
+                        val lay = Layout(e.sections(System.currentTimeMillis()))
+                        val maxPage = if (lay.total == 0) -1 else (lay.total - 1) / PAGE
+                        val wanted = range.toMutableSet()
+                        if (opened != null) wanted.addAll((opened / PAGE - 1)..(opened / PAGE + 1))
+                        val map = HashMap<Int, List<MediaItem>>()
+                        for (p in wanted) if (p in 0..maxPage) map[p] = e.page((p * PAGE).toUInt(), PAGE.toUInt())
+                        Merged(lay, map, emptyMap())
+                    }
+                }
             }
         } catch (t: kotlinx.coroutines.CancellationException) {
             throw t
         } catch (t: Throwable) {
             return // keep showing the last good state; the next version bump retries
         }
+        layout = result.layout
+        pages = result.pages
+        holders = result.holders
         generation++
-        layout = newLayout
-        pages = newPages
         loaded = true
-        GalleryCache.layout = newLayout
-        GalleryCache.pages = newPages
+        GalleryCache.layout = result.layout
+        GalleryCache.pages = result.pages
+        GalleryCache.servers = shownIds
     }
 
     suspend fun scanAndRefresh(reconcile: Boolean) {
-        val e = engine ?: return
+        val from = sourcesState ?: return
         withContext(Dispatchers.IO) {
             EngineHolder.scan(appContext)
             GalleryCache.lastScanAt = System.currentTimeMillis()
-            if (reconcile) try { e.reconcileNow() } catch (_: Throwable) {}
+            if (reconcile) from.forEach { try { it.engine.reconcileNow() } catch (_: Throwable) {} }
         }
         refresh()
     }
 
+    /** Loads the timeline page holding [index] if it is not in memory (the viewer swipes past the grid). */
+    fun need(index: Int) {
+        viewerAt[0] = index
+        if (merged) return
+        val e = sources.firstOrNull()?.engine ?: return
+        val p = index / PAGE
+        if (p in pages) return
+        scope.launch {
+            val rows = try {
+                withContext(Dispatchers.IO) { e.page((p * PAGE).toUInt(), PAGE.toUInt()) }
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                return@launch
+            }
+            pages = pages + (p to rows)
+        }
+    }
+
     // First paint from the index immediately, then a cheap incremental scan.
-    LaunchedEffect(engine) {
-        if (engine == null) return@LaunchedEffect
+    LaunchedEffect(sourcesState) {
+        if (sourcesState == null) return@LaunchedEffect
         refresh()
         EngineHolder.startSync(appContext)
         scanAndRefresh(reconcile = false)
     }
 
     // Anything changed in the index (upload finished, scan, reconcile): refresh once, debounced.
-    LaunchedEffect(engine, status?.version) {
-        if (engine == null || !loaded) return@LaunchedEffect
+    LaunchedEffect(sourcesState, status?.version) {
+        if (sourcesState == null || !loaded) return@LaunchedEffect
         delay(250)
         refresh()
     }
@@ -226,8 +331,8 @@ fun GalleryScreen(
     }
 
     // Page window: load what is on screen +/- 1 page, keep a bounded LRU around it.
-    LaunchedEffect(engine) {
-        val e = engine ?: return@LaunchedEffect
+    LaunchedEffect(sourcesState) {
+        val e = sources.singleOrNull()?.engine ?: return@LaunchedEffect
         snapshotFlow { visiblePageRange(layout) to generation }
             .distinctUntilChanged()
             .collect { (range, gen) ->
@@ -253,12 +358,71 @@ fun GalleryScreen(
             }
     }
 
-    // Authenticated thumbnails for cloud-only tiles.
-    val remoteAuth by produceState<RemoteAuth?>(null, engine) {
-        val e = engine ?: return@produceState
+    // Authenticated thumbnails for cloud-only tiles, one login per shown server.
+    val auths by produceState<Map<Int, RemoteAuth>>(emptyMap(), sourcesState) {
+        val from = sourcesState ?: return@produceState
         while (true) {
-            value = try { withContext(Dispatchers.IO) { e.remoteAuth() } } catch (_: Throwable) { null }
-            delay(if (value == null) 20_000L else 40 * 60_000L)
+            value = withContext(Dispatchers.IO) {
+                from.mapIndexedNotNull { i, source ->
+                    try { i to source.engine.remoteAuth() } catch (_: Throwable) { null }
+                }.toMap()
+            }
+            delay(if (value.size < from.size) 20_000L else 40 * 60_000L)
+        }
+    }
+
+    fun sourceIndex(item: MediaItem): Int = if (merged) (item.id % ID_SLOTS).toInt() else 0
+    fun authFor(item: MediaItem): RemoteAuth? = auths[sourceIndex(item)]
+    fun inCloud(item: MediaItem): Boolean =
+        if (merged) holders.containsKey(item.remotePath) else item.state == SyncState.SYNCED || !item.onDevice
+    fun serversFor(item: MediaItem): String =
+        if (merged) holders[item.remotePath].orEmpty().joinToString(", ") else sources.firstOrNull()?.name.orEmpty()
+
+    /** Applied to the index at once; anything the server must hear is queued and sent in the background. */
+    fun act(action: ViewerAction, items: List<MediaItem>) {
+        val from = sources
+        if (from.isEmpty() || items.isEmpty()) return
+        val cloud = items.filter { inCloud(it) }
+        busy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    fun removeFromCloud() = from.forEach { s ->
+                        cloud.forEach { Outbox.enqueue(s.id, OpType.DELETE, it.remotePath) }
+                    }
+                    fun deleteFiles(list: List<MediaItem>) {
+                        val gone = list.filter { it.onDevice && File(it.localPath).delete() }.map { it.localPath }
+                        if (gone.isNotEmpty()) MediaScannerConnection.scanFile(appContext, gone.toTypedArray(), null, null)
+                    }
+                    when (action) {
+                        ViewerAction.BACK_UP -> from.forEach { s ->
+                            s.engine.allowUpload(items.filter { it.onDevice }.map { it.localPath })
+                            s.engine.syncNow()
+                        }
+                        // Only ever removes copies that are safely on the server.
+                        ViewerAction.DELETE_PHONE -> deleteFiles(items.filter { it.state == SyncState.SYNCED })
+                        ViewerAction.DELETE_CLOUD -> {
+                            removeFromCloud()
+                            val (kept, cloudOnly) = cloud.partition { it.onDevice }
+                            from.forEach { s ->
+                                s.engine.holdOffCloud(kept.map { it.localPath })
+                                s.engine.forget(cloudOnly.map { it.localPath })
+                            }
+                        }
+                        ViewerAction.DELETE_FOREVER -> {
+                            removeFromCloud()
+                            deleteFiles(items)
+                            from.forEach { s -> s.engine.forget(items.map { it.localPath }) }
+                        }
+                    }
+                }
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                throw t
+            } catch (_: Throwable) {
+            }
+            busy = false
+            selected = emptyMap()
+            scanAndRefresh(reconcile = false)
         }
     }
 
@@ -275,7 +439,7 @@ fun GalleryScreen(
     Box(Modifier.fillMaxSize()) {
         PullToRefreshWrapper(onRefresh = { scanAndRefresh(reconcile = true) }) {
             when {
-                engine == null && !loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                sourcesState == null && !loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.onBackground)
                 }
                 loaded && layout.total == 0 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -317,11 +481,18 @@ fun GalleryScreen(
                                     selected = item != null && selected.containsKey(item.id),
                                     selectionMode = selectionMode,
                                     rotation = rotation,
-                                    auth = remoteAuth,
+                                    auth = item?.let { authFor(it) },
                                     thumbPx = if (columns <= 2) 512 else 320,
                                     modifier = Modifier.animateItemPlacement(),
-                                    onClick = {
-                                        if (item != null) if (selectionMode) toggle(item) else openedItem = item
+                                    onClick = { bounds ->
+                                        if (item != null) {
+                                            if (selectionMode) toggle(item)
+                                            else {
+                                                openedBounds = bounds
+                                                viewerAt[0] = idx
+                                                openedIndex = idx
+                                            }
+                                        }
                                     },
                                     onLongClick = { if (item != null) toggle(item) }
                                 )
@@ -377,79 +548,63 @@ fun GalleryScreen(
             ) {
                 val items = selected.values.toList()
 
-                GalleryBatchAction(icon = Icons.Default.CloudUpload, label = "Back up now", busy = busy) {
-                    engine?.syncNow()
-                    selected = emptyMap()
+                GalleryBatchAction(icon = rememberVectorPainter(Icons.Default.CloudUpload), label = "Back up now", busy = busy) {
+                    act(ViewerAction.BACK_UP, items)
                 }
-                GalleryBatchAction(icon = Icons.Default.PhoneAndroid, label = "Delete from Phone", busy = busy) {
-                    busy = true
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            // Only ever removes copies that are safely on the server.
-                            items.filter { it.onDevice && it.state == SyncState.SYNCED }.forEach { File(it.localPath).delete() }
-                        }
-                        busy = false
-                        selected = emptyMap()
-                        scanAndRefresh(reconcile = false)
-                    }
+                GalleryBatchAction(icon = painterResource(R.drawable.ic_delete_phone), label = "Delete from phone", busy = busy) {
+                    act(ViewerAction.DELETE_PHONE, items)
                 }
-                GalleryBatchAction(icon = Icons.Default.CloudOff, label = "Delete from Cloud", busy = busy) {
-                    busy = true
-                    scope.launch {
-                        items.filter { it.state == SyncState.SYNCED }.forEach { fileRepository.deleteFile(it.remotePath) }
-                        busy = false
-                        selected = emptyMap()
-                        scanAndRefresh(reconcile = true)
-                    }
+                GalleryBatchAction(icon = painterResource(R.drawable.ic_delete_cloud), label = "Delete from cloud", busy = busy) {
+                    act(ViewerAction.DELETE_CLOUD, items)
                 }
-                GalleryBatchAction(icon = Icons.Default.DeleteForever, label = "Delete Permanently", busy = busy) {
-                    busy = true
-                    scope.launch {
-                        items.forEach { if (it.state == SyncState.SYNCED) fileRepository.deleteFile(it.remotePath) }
-                        withContext(Dispatchers.IO) {
-                            items.filter { it.onDevice }.forEach { File(it.localPath).delete() }
-                            engine?.forget(items.map { it.localPath })
-                        }
-                        busy = false
-                        selected = emptyMap()
-                        scanAndRefresh(reconcile = true)
-                    }
+                GalleryBatchAction(icon = painterResource(R.drawable.ic_delete_forever), label = "Delete permanently", busy = busy) {
+                    confirmDelete = true
                 }
             }
         }
     }
 
-    openedItem?.let { item ->
-        if (item.onDevice) {
-            val local = remember(item.id) { toLocal(item, forThumb = false) }
-            // The viewer reads sync state from BackupStateStore; mirror the engine's truth into it.
-            remember(item.id) {
-                if (item.state == SyncState.SYNCED) backupStateStore.markBackedUp(item.localPath, local.lastModified)
-                true
-            }
-            FullScreenMediaViewer(
-                item = local,
-                backupStateStore = backupStateStore,
-                fileRepository = fileRepository,
-                remotePath = item.remotePath,
-                onDismiss = { openedItem = null },
-                onDeleted = { scope.launch { scanAndRefresh(reconcile = true) } }
-            )
-        } else {
-            CloudOnlyViewer(
-                item = item,
-                engine = engine,
-                auth = remoteAuth,
-                onDismiss = { openedItem = null },
-                onRestored = { path ->
-                    MediaScannerConnection.scanFile(appContext, arrayOf(path), null, null)
-                    scope.launch {
-                        scanAndRefresh(reconcile = false)
-                        openedItem = item.copy(onDevice = true, state = SyncState.SYNCED)
-                    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete ${selected.size} permanently?") },
+            text = { Text("They are removed from this phone and from the server.") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; act(ViewerAction.DELETE_FOREVER, selected.values.toList()) }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+        )
+    }
+
+    openedIndex?.let { start ->
+        PhotoViewer(
+            total = layout.total,
+            startIndex = start,
+            startBounds = openedBounds,
+            generation = generation,
+            itemAt = { pages[it / PAGE]?.getOrNull(it % PAGE) },
+            indexOfPath = { path ->
+                pages.entries.firstNotNullOfOrNull { (p, list) ->
+                    list.indexOfFirst { it.localPath == path }.takeIf { it >= 0 }?.let { p * PAGE + it }
                 }
-            )
-        }
+            },
+            onNeed = { need(it) },
+            authFor = { authFor(it) },
+            serversFor = { serversFor(it) },
+            inCloud = { inCloud(it) },
+            onAction = { action, item -> act(action, listOf(item)) },
+            onRestore = { item ->
+                val source = sources.getOrNull(sourceIndex(item))
+                val rawId = if (merged) item.id / ID_SLOTS else item.id
+                val result = withContext(Dispatchers.IO) { runCatching { source!!.engine.restoreItem(rawId) } }
+                result.onSuccess {
+                    MediaScannerConnection.scanFile(appContext, arrayOf(it), null, null)
+                    scanAndRefresh(reconcile = false)
+                }
+                result.map { }
+            },
+            onDismiss = { openedIndex = null }
+        )
     }
 }
 
@@ -468,7 +623,7 @@ private fun MediaTile(
     auth: RemoteAuth?,
     thumbPx: Int,
     modifier: Modifier,
-    onClick: () -> Unit,
+    onClick: (Rect?) -> Unit,
     onLongClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -476,10 +631,13 @@ private fun MediaTile(
     val shape = RoundedCornerShape(if (selected) corner + 6.dp else corner)
     val pressSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    // Where this tile sits, so the viewer can grow out of it. Not state: no recomposition while scrolling.
+    val bounds = remember { arrayOfNulls<Rect>(1) }
 
     Box(
         modifier = modifier
             .aspectRatio(1f)
+            .onGloballyPositioned { bounds[0] = it.boundsInWindow() }
             .pressScale(pressSource)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
@@ -490,7 +648,7 @@ private fun MediaTile(
                 indication = null,
                 onClick = {
                     if (selectionMode) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                    onClick()
+                    onClick(bounds[0])
                 },
                 onLongClick = {
                     haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
@@ -575,73 +733,9 @@ private fun MediaTile(
 }
 
 @Composable
-private fun GalleryBatchAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, busy: Boolean, onClick: () -> Unit) {
+private fun GalleryBatchAction(icon: Painter, label: String, busy: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick, enabled = !busy) {
-        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.background)
-    }
-}
-
-// ------------------------------------------------------------------------------------------
-// Cloud-only viewer
-// ------------------------------------------------------------------------------------------
-
-@Composable
-private fun CloudOnlyViewer(
-    item: MediaItem,
-    engine: Engine?,
-    auth: RemoteAuth?,
-    onDismiss: () -> Unit,
-    onRestored: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var downloading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            if (auth != null && !item.isVideo) {
-                val url = "${auth.baseUrl}/thumb?path=${Uri.encode(item.remotePath)}&size=1024"
-                val request = remember(url, auth.bearer) {
-                    ImageRequest.Builder(context).data(url).addHeader("Authorization", auth.bearer).crossfade(200).build()
-                }
-                AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-            }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp)
-            ) {
-                Text("Only on the cloud - not on this device", color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(12.dp))
-                Button(
-                    enabled = !downloading && engine != null,
-                    onClick = {
-                        downloading = true
-                        errorMessage = null
-                        scope.launch {
-                            val result = withContext(Dispatchers.IO) { runCatching { engine!!.restoreItem(item.id) } }
-                            downloading = false
-                            result.onSuccess { onRestored(it) }.onFailure { errorMessage = it.message ?: "Download failed" }
-                        }
-                    }
-                ) {
-                    if (downloading) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Download to phone")
-                    }
-                }
-                errorMessage?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(it, color = Color.White, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.TopStart).padding(12.dp)) {
-                Icon(Icons.Default.CloudOff, contentDescription = "Close", tint = Color.White)
-            }
-        }
+        Icon(painter = icon, contentDescription = label, tint = MaterialTheme.colorScheme.background)
     }
 }
 

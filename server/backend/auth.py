@@ -14,6 +14,8 @@ Flow:
      ever sees the api_key + login_code + JWT.
 """
 
+import hashlib
+import hmac
 import json
 import secrets
 import time
@@ -42,6 +44,16 @@ def _save_credentials(data: dict) -> None:
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(data, indent=2))
     os.replace(tmp, config.CREDENTIALS_FILE)
+    keep_owner(config.CREDENTIALS_FILE)
+
+
+def keep_owner(path) -> None:
+    """A file rewritten with sudo must stay readable by the user the server runs as."""
+    import os
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        st = os.stat(config.DATA_DIR)
+        os.chown(path, st.st_uid, st.st_gid)
 
 
 def is_paired() -> bool:
@@ -107,9 +119,10 @@ def login(api_key: str, login_code: str, client_ip: str) -> str:
     if creds is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Server not paired yet.")
 
-    valid = bcrypt.checkpw(api_key.encode(), creds["api_key_hash"].encode()) and bcrypt.checkpw(
-        login_code.encode(), creds["login_code_hash"].encode()
-    )
+    digest = hashlib.sha256(api_key.encode()).hexdigest()
+    key_ok = any(hmac.compare_digest(digest, h) for h in creds.get("device_key_hashes", []))
+    key_ok = key_ok or bcrypt.checkpw(api_key.encode(), creds["api_key_hash"].encode())
+    valid = key_ok and bcrypt.checkpw(login_code.encode(), creds["login_code_hash"].encode())
 
     if not valid:
         _record_failed_attempt(client_ip)

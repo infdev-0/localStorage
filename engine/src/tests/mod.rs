@@ -221,3 +221,20 @@ fn end_to_end_against_real_backend() {
     let e3 = Engine::new(bad).unwrap();
     assert!(matches!(e3.remote_auth(), Err(EngineError::Auth)));
 }
+
+#[test]
+fn held_items_are_never_uploaded_again() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("sd");
+    put(&root, "DCIM/Camera/IMG_20250101_120000.jpg", b"abc", 1_735_720_000);
+    let e = Engine::new(cfg(d.path(), "", "k", "111111")).unwrap();
+    let roots = vec![root.join("DCIM").to_string_lossy().to_string()];
+    e.scan(roots.clone()).unwrap();
+    let path = e.page(0, 10).unwrap()[0].local_path.clone();
+    e.hold_off_cloud(vec![path.clone()]).unwrap();
+    e.scan(roots.clone()).unwrap();
+    assert_eq!(e.status().pending, 0);
+    assert_eq!(e.page(0, 10).unwrap()[0].state, SyncState::Excluded);
+    e.allow_upload(vec![path]).unwrap();
+    assert_eq!(e.status().pending, 1);
+}

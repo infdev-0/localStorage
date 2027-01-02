@@ -9,6 +9,8 @@ pub const PENDING: i64 = 0;
 pub const SYNCED: i64 = 1;
 pub const FAILED: i64 = 2;
 pub const EXCLUDED: i64 = 3;
+/// Removed from the server on purpose while the phone copy stays: never upload it again unless asked.
+pub const HELD: i64 = 4;
 
 pub struct Db {
     pub conn: Connection,
@@ -136,7 +138,7 @@ impl Db {
             q("SELECT COUNT(*) FROM media WHERE local=1 AND state=1")?,
             q("SELECT COUNT(*) FROM media WHERE local=1 AND state=2")?,
             q("SELECT COUNT(*) FROM media WHERE local=1")?,
-            q("SELECT COUNT(*) FROM media WHERE local=1 AND state=3")?,
+            q("SELECT COUNT(*) FROM media WHERE local=1 AND state IN (3,4)")?,
         ))
     }
 
@@ -167,6 +169,19 @@ impl Db {
             for p in paths {
                 st.execute([p])?;
             }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// `from` is only matched when releasing, so other states are never disturbed.
+    pub fn set_state_by_path(&mut self, paths: &[String], from: Option<i64>, to: i64) -> Res<()> {
+        let tx = self.conn.transaction()?;
+        for p in paths {
+            match from {
+                Some(f) => tx.execute("UPDATE media SET state=?2, attempts=0, next_try=0 WHERE path=?1 AND state=?3", params![p, to, f])?,
+                None => tx.execute("UPDATE media SET state=?2, attempts=0, next_try=0 WHERE path=?1", params![p, to])?,
+            };
         }
         tx.commit()?;
         Ok(())

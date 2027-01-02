@@ -1,123 +1,178 @@
 package com.infdev.storageclient.ui.screens
 
-import androidx.compose.foundation.clickable
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import com.infdev.storageclient.backup.BackupMode
-import com.infdev.storageclient.backup.BackupPreferences
-import com.infdev.storageclient.backup.GalleryBackupWorker
+import androidx.fragment.app.FragmentActivity
+import com.infdev.storageclient.data.BiometricAuthHelper
+import com.infdev.storageclient.data.FileRepository
+import com.infdev.storageclient.data.Outbox
 import com.infdev.storageclient.data.SecureCredentialStore
+import com.infdev.storageclient.data.ServerProfile
+import com.infdev.storageclient.data.normalizeServerUrl
+import com.infdev.storageclient.engine.EngineHolder
+import com.infdev.storageclient.ui.components.BinarySaveButton
 
-const val APP_BUILD_VERSION = "3.3.0-pre1"
+const val APP_BUILD_VERSION = "4.0.0-pre1"
 
 @Composable
-fun SettingsScreen(credentialStore: SecureCredentialStore, fileRepository: com.infdev.storageclient.data.FileRepository) {
-    val context = LocalContext.current
-    val preferences = remember { BackupPreferences(context) }
-    var mode by remember { mutableStateOf(preferences.getMode()) }
-
+fun SettingsScreen(
+    credentialStore: SecureCredentialStore,
+    fileRepository: FileRepository,
+    onServersChanged: () -> Unit,
+    onLock: () -> Unit
+) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("Build version", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        Text(APP_BUILD_VERSION, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
+        ServersSection(credentialStore, onServersChanged)
         SectionDivider()
-
-        Text("Network rules", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        Text(
-            "Controls which networks auto-backup is allowed to use.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-
-        NetworkRuleOption("Backup Only on Wi-Fi", mode == BackupMode.WIFI_ONLY) {
-            mode = BackupMode.WIFI_ONLY
-            preferences.setMode(BackupMode.WIFI_ONLY)
-            com.infdev.storageclient.engine.EngineHolder.applyConditions(context)
-            GalleryBackupWorker.schedule(context)
-        }
-        NetworkRuleOption("Backup Only on Cellular", mode == BackupMode.CELLULAR_ONLY) {
-            mode = BackupMode.CELLULAR_ONLY
-            preferences.setMode(BackupMode.CELLULAR_ONLY)
-            com.infdev.storageclient.engine.EngineHolder.applyConditions(context)
-            GalleryBackupWorker.schedule(context)
-        }
-        NetworkRuleOption("Backup on Both", mode == BackupMode.BOTH) {
-            mode = BackupMode.BOTH
-            preferences.setMode(BackupMode.BOTH)
-            com.infdev.storageclient.engine.EngineHolder.applyConditions(context)
-            GalleryBackupWorker.schedule(context)
-        }
-
-        SectionDivider()
-
         ServerStorageSection(fileRepository)
-
         SectionDivider()
-
         CacheSection()
-
         SectionDivider()
-
         KeepAliveSection()
-
         SectionDivider()
+        OutlinedButton(onClick = onLock, modifier = Modifier.fillMaxWidth()) { Text("Lock now") }
+        Text("Version $APP_BUILD_VERSION", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
 
-        Text("Login details", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        Text(
-            "Change these if you re-pair the server or move it to a new address.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(8.dp))
+/** Server list. Login details stay hidden until face, fingerprint or screen lock says it is you. */
+@Composable
+fun ServersSection(credentialStore: SecureCredentialStore, onServersChanged: () -> Unit) {
+    val context = LocalContext.current
+    // Inside a dialog the context is a themed wrapper, not the activity itself.
+    val auth = remember { BiometricAuthHelper(context.findActivity()) }
+    var servers by remember { mutableStateOf(credentialStore.servers()) }
+    var revealed by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    var folders by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
 
-        CredentialEditorField(
-            label = "API key",
-            initialValue = credentialStore.getApiKey().orEmpty(),
-            sensitive = true,
-            onSave = { credentialStore.updateApiKey(it); com.infdev.storageclient.engine.EngineHolder.reloadConfig(context) }
-        )
-        CredentialEditorField(
-            label = "Login code (PIN)",
-            initialValue = credentialStore.getLoginCode().orEmpty(),
-            sensitive = true,
-            onSave = { credentialStore.updateLoginCode(it); com.infdev.storageclient.engine.EngineHolder.reloadConfig(context) }
-        )
-        CredentialEditorField(
-            label = "LAN URL",
-            initialValue = credentialStore.getLanBaseUrl().orEmpty(),
-            sensitive = false,
-            placeholder = "http://192.168.1.35:8000",
-            onSave = { credentialStore.updateLanBaseUrl(it); com.infdev.storageclient.engine.EngineHolder.reloadConfig(context) }
-        )
-        CredentialEditorField(
-            label = "Internet URL (domain / tunnel)",
-            initialValue = credentialStore.getRemoteBaseUrl().orEmpty(),
-            sensitive = false,
-            placeholder = "https://storage.infdev.me",
-            onSave = { credentialStore.updateRemoteUrl(normalizeDomainInput(it)); com.infdev.storageclient.engine.EngineHolder.reloadConfig(context) }
-        )
+    fun changed() {
+        servers = credentialStore.servers()
+        EngineHolder.reloadConfig(context.applicationContext)
+        onServersChanged()
+    }
 
-        Spacer(modifier = Modifier.height(8.dp))
+    Text("Servers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+    Text(servers.joinToString { it.name }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { adding = true }) { Text("Add server") }
+        OutlinedButton(onClick = {
+            error = null
+            if (revealed) revealed = false
+            else auth.authenticate(onSuccess = { revealed = true }, onError = { error = it })
+        }) { Text(if (revealed) "Hide login details" else "Show login details") }
+    }
+    error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+
+    AnimatedVisibility(revealed, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            servers.forEach { server ->
+                key(server.id) {
+                    ServerEditor(
+                        server = server,
+                        onSave = { edited ->
+                            val current = credentialStore.servers().firstOrNull { it.id == edited.id }
+                            if (current == null || current == edited) false
+                            else { credentialStore.upsert(edited); changed(); true }
+                        },
+                        onRemove = if (servers.size > 1) {
+                            { credentialStore.remove(server.id); Outbox.dropServer(server.id); changed() }
+                        } else null
+                    )
+                }
+            }
+        }
+    }
+
+    // Full-screen flows sit above the app, scaffold included.
+    if (adding) FullScreenDialog({ adding = false }) {
+        SetupScreen(
+            credentialStore = credentialStore,
+            firstRun = false,
+            onDone = { adding = false; changed(); folders = true },
+            onCancel = { adding = false; changed() }
+        )
+    }
+    if (folders) FullScreenDialog({ folders = false }) { FolderSyncScreen { folders = false } }
+}
+
+private tailrec fun Context.findActivity(): FragmentActivity =
+    this as? FragmentActivity ?: (this as ContextWrapper).baseContext.findActivity()
+
+@Composable
+private fun ServerEditor(server: ServerProfile, onSave: (ServerProfile) -> Boolean, onRemove: (() -> Unit)?) {
+    var name by remember(server) { mutableStateOf(server.name) }
+    var key by remember(server) { mutableStateOf(server.apiKey) }
+    var pin by remember(server) { mutableStateOf(server.pin) }
+    var lan by remember(server) { mutableStateOf(server.lanUrls.joinToString(", ")) }
+    var net by remember(server) { mutableStateOf(server.internetUrl) }
+    var confirmRemove by remember { mutableStateOf(false) }
+
+    OutlinedCard(shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(key, { key = it }, label = { Text("API key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(pin, { pin = it }, label = { Text("PIN") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(lan, { lan = it }, label = { Text("Home network address(es)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(net, { net = it }, label = { Text("Internet address (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            // One save for the whole box, on the right.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (onRemove != null) TextButton(onClick = { confirmRemove = true }) { Text("Remove") }
+                Spacer(Modifier.weight(1f))
+                BinarySaveButton {
+                    onSave(
+                        server.copy(
+                            name = name.trim().ifEmpty { server.name },
+                            apiKey = key.trim().ifEmpty { server.apiKey },
+                            pin = pin.trim().ifEmpty { server.pin },
+                            lanUrls = lan.split(',').mapNotNull { normalizeServerUrl(it) },
+                            internetUrl = normalizeServerUrl(net).orEmpty()
+                        )
+                    )
+                }
+            }
+        }
+    }
+    if (confirmRemove && onRemove != null) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Remove ${server.name}?") },
+            text = { Text("The app forgets this server. Files on the server stay.") },
+            confirmButton = { TextButton(onClick = { confirmRemove = false; onRemove() }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+fun FullScreenDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { content() }
     }
 }
 
@@ -126,86 +181,4 @@ private fun SectionDivider() {
     Spacer(modifier = Modifier.height(16.dp))
     Divider(color = MaterialTheme.colorScheme.outline)
     Spacer(modifier = Modifier.height(16.dp))
-}
-
-@Composable
-private fun NetworkRuleOption(label: String, selected: Boolean, onSelect: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onSelect)
-            .padding(vertical = 8.dp)
-    ) {
-        RadioButton(
-            selected = selected,
-            onClick = onSelect,
-            colors = RadioButtonDefaults.colors(
-                selectedColor = MaterialTheme.colorScheme.onBackground,
-                unselectedColor = MaterialTheme.colorScheme.outline
-            )
-        )
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 4.dp))
-    }
-}
-
-/**
- * A single editable credential field: hidden behind dots by default for
- * sensitive values (API key, login code), with an eye icon to reveal it
- * temporarily, plus its own Save button so each field commits
- * independently without needing one big form-wide save action.
- */
-@Composable
-private fun CredentialEditorField(
-    label: String,
-    initialValue: String,
-    sensitive: Boolean,
-    placeholder: String? = null,
-    onSave: (String) -> Unit
-) {
-    var value by remember { mutableStateOf(initialValue) }
-    var visible by remember { mutableStateOf(!sensitive) }
-    var justSaved by remember { mutableStateOf(false) }
-
-    Column(modifier = Modifier.padding(vertical = 6.dp)) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = { value = it; justSaved = false },
-            label = { Text(label) },
-            placeholder = placeholder?.let { { Text(it) } },
-            singleLine = true,
-            visualTransformation = if (sensitive && !visible) PasswordVisualTransformation() else VisualTransformation.None,
-            trailingIcon = {
-                if (sensitive) {
-                    IconButton(onClick = { visible = !visible }) {
-                        Icon(
-                            if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (visible) "Hide" else "Show"
-                        )
-                    }
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-            TextButton(onClick = {
-                onSave(value.trim())
-                justSaved = true
-            }) { Text("Save") }
-            if (justSaved) {
-                Text(
-                    "Saved",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterVertically)
-                )
-            }
-        }
-    }
-}
-
-private fun normalizeDomainInput(input: String): String {
-    val trimmed = input.trim()
-    return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed
-    else "https://$trimmed"
 }

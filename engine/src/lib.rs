@@ -286,6 +286,21 @@ impl Engine {
         Ok(row.path)
     }
 
+    /// "Delete from cloud" while keeping the phone copy: stop these from being uploaded again.
+    pub fn hold_off_cloud(&self, local_paths: Vec<String>) -> Res<()> {
+        self.sh.db.lock().unwrap().set_state_by_path(&local_paths, None, db::HELD)?;
+        self.sh.bump();
+        Ok(())
+    }
+
+    /// "Back up now" on items previously removed from the cloud.
+    pub fn allow_upload(&self, local_paths: Vec<String>) -> Res<()> {
+        self.sh.db.lock().unwrap().set_state_by_path(&local_paths, Some(db::HELD), db::PENDING)?;
+        self.sh.bump();
+        self.sh.wake_worker();
+        Ok(())
+    }
+
     /// Drop rows after the UI deleted the files (device and/or server).
     pub fn forget(&self, local_paths: Vec<String>) -> Res<()> {
         self.sh.db.lock().unwrap().forget_paths(&local_paths)?;
@@ -306,7 +321,7 @@ fn to_item(r: db::Row) -> MediaItem {
         state: match r.state {
             db::SYNCED => SyncState::Synced,
             db::FAILED => SyncState::Failed,
-            db::EXCLUDED => SyncState::Excluded,
+            db::EXCLUDED | db::HELD => SyncState::Excluded,
             _ => SyncState::Pending,
         },
     }

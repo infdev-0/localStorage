@@ -13,7 +13,7 @@ cd server
 ```bash
 cd server && sudo ./install.sh
 ```
-The installer asks for the folder to share, installs a background service, opens the firewall for your home network, and prints the **API key** and **PIN**. They are shown once, so write them down.
+The installer asks for the folder to share, installs a background service, opens the firewall for your home network, and prints the **API key** and **PIN**. It ends with a QR code for the app.
 
 Check it works: open `http://localhost:8000/health`. You should see `{"status":"ok","paired":true}`.
 
@@ -25,11 +25,8 @@ Download the `.apk` from the repo's **Releases** page and install it on your pho
 
 ## 4. First launch
 1. Allow **All files access** when asked.
-2. Watch the short splash (tap to skip).
-3. Open the guide for your server type (Windows, Linux or Termux) if you have not set the server up yet.
-4. Enter the API key, PIN and your home network address, for example `http://192.168.1.35:8000`.
-5. Internet access is optional: leave it off to skip it and add it later in **Settings → Login details**.
-6. Unlock with your fingerprint.
+2. Tap **Scan QR code** and scan the code from your server (run `localstorage qr` to show it again).
+3. Choose which folders to back up, then unlock with face, fingerprint or screen lock.
 
 ## Everyday use
 | Tab | What to do |
@@ -40,14 +37,14 @@ Download the `.apk` from the repo's **Releases** page and install it on your pho
 | Manage | Browse and organise everything on the server. |
 
 ## Updating later
-Copy new server files over the old ones and restart the service (`net stop StorageServer` then `net start StorageServer`), install the newest APK over the old app.
+Run the newer server installer, install the newest APK over the old app. Coming from 3.x, uninstall the old app once and run the server [clean-up](SERVER-INSTALL.md#removing-an-older-version).
 
 ## Troubleshooting
 | Problem | Fix |
 | --- | --- |
 | App can't connect on Wi-Fi | Phone and PC on the same network? Is the service running? Is the firewall rule on the Private profile? |
 | App can't connect outside | Check the Cloudflare tunnel service is running. |
-| Lost API key or PIN | Stop the service, delete `server/backend/data/credentials.json`, start it and pair again. |
+| Lost API key or PIN | `localstorage qr` issues a new key; `localstorage change-pin` sets a new PIN. |
 | Photo upload to Documents fails (415) | By design. Photos and videos go through the Gallery. |
 | Delete says disabled | `DOCUMENTS_ALLOW_DELETE=false` in `.env`. Change it and restart. |
 | Gallery looks stale | Pull down to refresh. |

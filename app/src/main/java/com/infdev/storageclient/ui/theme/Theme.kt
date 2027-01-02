@@ -3,7 +3,6 @@ package com.infdev.storageclient.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -19,21 +18,6 @@ private val LightGray = Color(0xFFF2F2F2)
 private val MidGray = Color(0xFF9E9E9E)
 private val Divider = Color(0xFFE0E0E0)
 
-private val LightScheme = lightColorScheme(
-    primary = Black,
-    onPrimary = White,
-    secondary = MidGray,
-    onSecondary = White,
-    background = White,
-    onBackground = Black,
-    surface = White,
-    onSurface = Black,
-    surfaceVariant = LightGray,
-    onSurfaceVariant = Charcoal,
-    outline = Divider,
-    error = Color(0xFF000000) // even errors stay monochrome; conveyed via text, not red
-)
-
 private val DarkScheme = darkColorScheme(
     primary = White,
     onPrimary = Black,
@@ -45,7 +29,9 @@ private val DarkScheme = darkColorScheme(
     onSurface = White,
     surfaceVariant = Charcoal,
     onSurfaceVariant = LightGray,
-    outline = Color(0xFF3A3A3A)
+    outline = Color(0xFF2A2A2A),
+    surfaceTint = Black,      // no tonal tinting of sheets, menus or bars
+    error = White             // even errors stay monochrome; conveyed via text, not red
 )
 
 private val AppTypography = Typography(
@@ -57,15 +43,8 @@ private val AppTypography = Typography(
     labelSmall = TextStyle(fontWeight = FontWeight.Medium, fontSize = 11.sp, letterSpacing = 0.5.sp)
 )
 
+/** Always AMOLED black, whatever the system theme is. */
 @Composable
-fun StorageClientTheme(
-    useDarkTheme: Boolean = androidx.compose.foundation.isSystemInDarkTheme(),
-    content: @Composable () -> Unit
-) {
-    val scheme = if (useDarkTheme) DarkScheme else LightScheme
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = AppTypography,
-        content = content
-    )
+fun StorageClientTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = DarkScheme, typography = AppTypography, content = content)
 }

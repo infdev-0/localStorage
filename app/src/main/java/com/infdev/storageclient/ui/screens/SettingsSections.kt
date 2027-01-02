@@ -9,7 +9,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.infdev.storageclient.backup.BackgroundSyncService
 import com.infdev.storageclient.backup.BackupPreferences
@@ -31,20 +30,15 @@ fun formatStorageSize(bytes: Long): String {
     return String.format(Locale.US, if (v >= 100) "%.0f %s" else "%.1f %s", v, units[i])
 }
 
-/** Server storage: how much of the allotted space is used, and where to change the limit. */
+/** Server storage: how much of the space the server allots is used. Display only. */
 @Composable
 fun ServerStorageSection(fileRepository: FileRepository) {
-    val scope = rememberCoroutineScope()
     var quota by remember { mutableStateOf<QuotaInfo?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var limitText by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-
     suspend fun load() {
         fileRepository.quota()
             .onSuccess {
                 quota = it; error = null
-                limitText = it.limit?.let { l -> String.format(Locale.US, "%.0f", l / 1024.0 / 1024 / 1024) }.orEmpty()
             }
             .onFailure { error = "Server offline. Showing nothing until it is reachable." }
     }
@@ -69,34 +63,8 @@ fun ServerStorageSection(fileRepository: FileRepository) {
             else "${formatStorageSize(q.used)} used · no limit set · ${formatStorageSize(q.disk_free)} free on the server disk",
             style = MaterialTheme.typography.bodyMedium
         )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = limitText,
-                onValueChange = { limitText = it.filter { c -> c.isDigit() || c == '.' } },
-                label = { Text("Limit (GB)") },
-                singleLine = true,
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.weight(1f)
-            )
-            Button(enabled = !busy, onClick = {
-                busy = true
-                scope.launch {
-                    fileRepository.setQuota(limitText.toDoubleOrNull()).onSuccess { quota = it; error = null }
-                        .onFailure { error = it.message }
-                    busy = false
-                }
-            }) { Text("Set") }
-        }
-        TextButton(enabled = !busy && q.limit != null, onClick = {
-            busy = true
-            scope.launch {
-                fileRepository.setQuota(null).onSuccess { quota = it; limitText = "" }.onFailure { error = it.message }
-                busy = false
-            }
-        }) { Text("Remove limit") }
-        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         Text(
-            "When the limit is reached the server refuses new uploads. Existing files are never deleted.",
+            "The limit is set on the server (localstorage quota --set <GB>). When it is reached new uploads are refused; nothing is deleted.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -159,7 +127,7 @@ fun KeepAliveSection() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Switch(checked = on, onCheckedChange = {
+        com.infdev.storageclient.ui.components.FluidSwitch(on, {
             on = it
             prefs.setKeepAlive(it)
             if (it) BackgroundSyncService.start(context) else BackgroundSyncService.stop(context)

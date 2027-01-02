@@ -1,52 +1,54 @@
-localStorage 3.3.0-pre1  (pre-release)
-======================================
+localStorage 4.0.0-pre1  (pre-release, for testing before the first major release)
+=================================================================================
 
-This is a test build. Please report anything odd using the issue templates on GitHub.
+BEFORE YOU INSTALL (once, coming from 3.x)
+------------------------------------------
+* Server: run server/cleanup-old.ps1 (Windows) or server/cleanup-old.sh (Linux, Termux).
+  Your files are kept. Steps: docs/SERVER-INSTALL.md.
+* Phone: uninstall the old app, then install 4.0. Later updates install over it.
+* Building on GitHub: add the four signing secrets first (docs/SIGNING.md).
 
-NEW
----
-* Animated start. The logo builds itself from dots, the dots turn into 0s and 1s, and the
-  screen dissolves in pixel blocks into the lock screen (or the setup screen on first start).
-  Tap to skip.
-* Guided first-time setup. Three folding guides on the first screen explain how to set up the
-  server on Windows, Linux or an Android phone with Termux.
-* Internet access is now optional during setup. Leave it switched off to use the app on your home
-  network only; add an address later in Settings > Login details.
-* Android phone as a server (Termux): one script installs everything, and
-  "localstorage autostart enable" starts it when the phone boots (needs the Termux:Boot app).
-* Gallery: a date bubble now slides out next to the scroll handle while you scroll, and new
-  thumbnails resolve in small pixel blocks.
-* Small pressed-state animations across tiles, rows, cards and buttons.
+NEW IN THE APP
+--------------
+* AMOLED black everywhere, including the status bar. Weighted, springy switches.
+* Face or fingerprint while the splash plays; "Use password" uses the phone's screen lock.
+* Scan a QR code to connect. Several servers, each with your own name for it.
+* Server menu: connection type, which servers' photos to show, and which server to use.
+* Choose which folders sync to which server, with thumbnails, before anything uploads.
+* Full-screen photo viewer: swipe, pinch and double-tap zoom, drag down to close, details panel.
+* Separate icons for delete from phone, from cloud, and permanently.
+* Backup tab, with "Free up space" for photos already backed up.
+* Deletes, moves, renames and new folders apply at once and are sent when the server is back.
+* Login details are behind face/fingerprint/screen lock, with one Save button per server.
+* Asks for the screen's highest refresh rate.
 
-CHANGED
--------
-* Smaller downloads. The Linux server package is a compressed folder of about 18 MB
-  (localstorage-linux-x86_64.tar.xz), down from 54 MB. It also starts faster.
-* The Windows installer now installs the same folder build, so the server starts faster and
-  uses less CPU at launch.
-* The setup screen no longer pre-fills a home address; type the address of your own server.
+NEW ON THE SERVER
+-----------------
+* Guided setup (Windows graphical; Linux terminal or browser; Termux terminal) with free space
+  per drive, storage limit and PIN, ending in a QR code.
+* Commands: setup, qr, change-pin, disks.
+* The storage limit is set only on the server.
+* One signing key for the APK.
 
-FROM 3.2.0 (included in this pre-release)
------------------------------------------
-* Windows installer, Linux download and the "localstorage" command (init, start, stop, status,
-  quota, autostart, firewall).
-* Start on boot, low CPU and memory use.
-* Storage limit: allot space to localStorage and see what is left in the app.
-* The app opens when the server cannot be reached and shows "Offline".
-* Cache size limit (64 MB to 1 GB) and Clear cache.
-* Keep alive switch for the silent background notification.
-* Fixed: unlock failed with "Expected URL scheme 'http' or 'https' but no scheme was found
-  for /" when an address field was empty.
+FIXED
+-----
+* Termux install failed when upgrading pip.
+* The info button in the photo viewer did nothing.
+* A photo deleted from the cloud but kept on the phone was uploaded again.
 
-UPGRADING
----------
-* Server: install the new package over the old one, or replace the server\backend files and
-  restart the service. Your API key and PIN keep working.
-* App: install the new APK over the old one.
+PLEASE TEST
+-----------
+1. QR scan on first start, and adding a second server.
+2. Unlock during the splash (face, fingerprint, password).
+3. Viewer: zoom a portrait and a landscape photo, swipe, drag down, play a video.
+4. With the server off: delete and rename something, reopen the app, start the server.
+5. Delete from cloud, wait a few minutes: it should not upload again.
+6. Free up space with one server offline: nothing it should hold may be removed.
+7. change-pin, then reconnect the phone.
+8. Smoothness at 60 Hz and 120 Hz.
 
-KNOWN ISSUES
+KNOWN LIMITS
 ------------
-* The Windows installer is not code-signed, so Windows SmartScreen shows a warning. Choose
-  "More info", then "Run anyway".
-* Termux setup takes several minutes the first time while Python libraries build.
-* Deleting files is permanent (there is no recycle bin).
+* QR scanning needs Google Play services; without it, paste the link.
+* With several servers shown together, a very large library takes longer to load.
+* Music, Documents and Manage work with one server at a time.

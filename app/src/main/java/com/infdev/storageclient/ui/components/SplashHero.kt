@@ -47,13 +47,23 @@ private fun easeOutCubic(t: Float): Float { val u = 1f - clamp01(t); return 1f -
 private fun smooth(t: Float): Float { val c = clamp01(t); return c * c * (3f - 2f * c) }
 
 @Composable
-fun SplashHero(onFinished: () -> Unit) {
+fun SplashHero(unlocked: Boolean, onFinished: () -> Unit) {
+    // Unlocked while the splash is still up: the digits fly into a photo grid and hand over to the app.
+    val morph = remember { Animatable(0f) }
+    LaunchedEffect(unlocked) {
+        if (unlocked) {
+            morph.animateTo(1f, tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            onFinished()
+        }
+    }
+    val finish = androidx.compose.runtime.rememberUpdatedState(onFinished)
+    val isUnlocked = androidx.compose.runtime.rememberUpdatedState(unlocked)
     val progress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { progress.animateTo(1f, tween(TOTAL_MS, easing = LinearEasing)) }
     LaunchedEffect(Unit) {
         snapshotFlow { progress.value }.first { it >= 1f }
-        onFinished()
+        if (!isUnlocked.value) finish.value()
     }
 
     val n = LogoDots.PACKED.size
@@ -94,9 +104,17 @@ fun SplashHero(onFinished: () -> Unit) {
         val left = (w - logoW) / 2f
         val top = h * 0.44f - logoW * LogoDots.ASPECT / 2f
 
-        val gather = clamp01(t / GATHER_END)
-        val binary = smooth((t - HOLD_END) / (BINARY_END - HOLD_END))
-        val dissolve = clamp01((t - BINARY_END) / (TOTAL_MS - BINARY_END))
+        val m = morph.value
+        val morphing = m > 0f
+        val gather = if (morphing) 1f else clamp01(t / GATHER_END)
+        val binary = if (morphing) 1f else smooth((t - HOLD_END) / (BINARY_END - HOLD_END))
+        val dissolve = if (morphing) 0f else clamp01((t - BINARY_END) / (TOTAL_MS - BINARY_END))
+        val fly = smooth(m / 0.65f)
+        val reveal = clamp01((m - 0.65f) / 0.35f)
+        // The Gallery's three columns, below its header.
+        val tileW = w / 3f
+        val gridTop = 150.dp.toPx()
+        val tileRows = kotlin.math.ceil((h - gridTop) / tileW).toInt().coerceAtLeast(1)
         val breath = 1f + 0.05f * sin(t / 260f) * (1f - binary)
         val dotR = cell * 2.0f * breath
         val digitSize = cell * 7.5f
@@ -105,7 +123,7 @@ fun SplashHero(onFinished: () -> Unit) {
         // Background: opaque black until the dissolve starts, then square pixel blocks fade out in a
         // random order, revealing the real screen (lock / setup) that is already composed underneath.
         if (dissolve <= 0f) {
-            drawRect(Color.Black)
+            drawRect(Color.Black.copy(alpha = 1f - reveal))
         } else {
             val bs = 28.dp.toPx()
             val cols = kotlin.math.ceil(w / bs).toInt()
@@ -114,6 +132,16 @@ fun SplashHero(onFinished: () -> Unit) {
                 val k = blockRnd[(row * cols + col) % blockRnd.size]
                 val a = 1f - clamp01((dissolve - k * 0.7f) / 0.3f)
                 if (a > 0.01f) drawRect(Color.Black.copy(alpha = a), Offset(col * bs, row * bs), Size(bs + 1f, bs + 1f))
+            }
+        }
+
+        if (morphing) {
+            val side = (tileW - 3.dp.toPx()) * smooth((m - 0.25f) / 0.45f)
+            val shade = Color(0xFF1C1C1C).copy(alpha = 1f - reveal)
+            for (k in 0 until tileRows * 3) {
+                val cx = (k % 3 + 0.5f) * tileW
+                val cy = gridTop + (k / 3 + 0.5f) * tileW
+                drawRoundRect(shade, Offset(cx - side / 2, cy - side / 2), Size(side, side), androidx.compose.ui.geometry.CornerRadius(11.dp.toPx()))
             }
         }
 
@@ -134,13 +162,20 @@ fun SplashHero(onFinished: () -> Unit) {
                 y += binary * drift * 46.dp.toPx() + dissolve * dissolve * (60f + drift * 140f).dp.toPx()
                 x += binary * (rnd[i * 5 + 4] - 0.5f) * 10.dp.toPx()
 
+                if (morphing) {
+                    val k = i % (tileRows * 3)
+                    val gx = (k % 3 + 0.5f) * tileW + (rnd[i * 5] - 0.5f) * tileW * 0.8f
+                    val gy = gridTop + (k / 3 + 0.5f) * tileW + (rnd[i * 5 + 1] - 0.5f) * tileW * 0.8f
+                    x += (gx - x) * fly
+                    y += (gy - y) * fly
+                }
                 val appear = clamp01(e * 3f)
                 val dotAlpha = appear * (1f - binary)
                 if (dotAlpha > 0.01f) {
                     paint.alpha = (dotAlpha * 255).toInt()
                     nc.drawCircle(x, y, dotR, paint)
                 }
-                val digitAlpha = binary * (1f - dissolve)
+                val digitAlpha = binary * (1f - dissolve) * (1f - smooth((m - 0.4f) / 0.4f))
                 if (digitAlpha > 0.01f) {
                     val flip = ((flicker + i * 7) % 6 == 0)
                     val ch = if (flip) (if (digits[i] == '0') '1' else '0') else digits[i]
@@ -149,7 +184,7 @@ fun SplashHero(onFinished: () -> Unit) {
                 }
             }
             // wordmark during the hold
-            val wa = smooth((t - 1100f) / 500f) * (1f - smooth((t - HOLD_END) / 500f))
+            val wa = if (morphing) 0f else smooth((t - 1100f) / 500f) * (1f - smooth((t - HOLD_END) / 500f))
             if (wa > 0.01f) {
                 word.textSize = 26.dp.toPx()
                 word.alpha = (wa * 255).toInt()

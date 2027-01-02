@@ -2,6 +2,16 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [4.0.0-pre1] - 2027-01-02
+See changelog.txt for the full list.
+### Added
+- QR pairing, multiple servers, per-server folder choice, Backup tab, offline change queue, full-screen viewer.
+- Server `setup`, `qr`, `change-pin`, `disks`; `cleanup-old` scripts; permanent APK signing.
+### Changed
+- AMOLED black theme. Storage limit is set on the server only (`PUT /quota` removed).
+### Fixed
+- Termux install failing on the pip self-upgrade. "Delete from cloud" re-uploading the photo.
+
 ## [3.3.0-pre1] - 2027-01-01
 See changelog.txt for the full list.
 - Animated splash (dots to logo to binary to pixel dissolve), guided setup with Windows / Linux / Termux server guides, optional internet setup, Termux installer, Gallery date bubble and pixel-block thumbnail reveal.

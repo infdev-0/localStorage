@@ -34,4 +34,3 @@ data class DocumentsInfo(val folder: String, val allow_delete: Boolean, val max_
 
 // --- Storage quota ("allot a limit to localStorage"); bytes. limit == null means unlimited. ---
 data class QuotaInfo(val used: Long, val limit: Long?, val free: Long, val disk_free: Long, val disk_total: Long)
-data class QuotaRequest(val limit_gb: Double?)

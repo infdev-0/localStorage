@@ -70,18 +70,18 @@ class NetworkClient(private val credentialStore: SecureCredentialStore) {
      * treat it as "server offline" rather than a hard error.
      */
     suspend fun getWorkingApi(): StorageApi {
-        val lanUrl = normalizeUrl(credentialStore.getLanBaseUrl())
         val remoteUrl = normalizeUrl(credentialStore.getRemoteBaseUrl())
 
-        if (lanUrl != null) {
-            val lanApi = buildApi(lanUrl, lanProbeClient)
+        // A server can have several home addresses (Ethernet, Wi-Fi...): take the first that answers.
+        for (lanUrl in credentialStore.getLanBaseUrls().mapNotNull { normalizeUrl(it) }) {
             val reachable = try {
-                lanApi.health().isSuccessful
+                buildApi(lanUrl, lanProbeClient).health().isSuccessful
             } catch (e: Exception) {
                 false
             }
             if (reachable) {
                 _connectionType.value = ConnectionType.LOCAL_WIFI
+                credentialStore.promoteLan(lanUrl)
                 // Rebuild with normal timeouts now that we know it's reachable.
                 return buildApi(lanUrl, requestClient)
             }

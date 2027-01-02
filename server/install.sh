@@ -22,6 +22,8 @@ PIN=""
 HOSTNAME_=""
 TUNNEL_NAME="storage-tunnel"
 NO_SERVICE=0
+GUI=0
+QUOTA=""
 ORIG_ARGS=("$@")
 
 say()  { printf '\033[1m==> %s\033[0m\n' "$*"; }
@@ -39,6 +41,8 @@ Options:
   --pin NNNNNN          login PIN, 6+ digits         (default: random)
   --hostname HOST       set up Cloudflare Tunnel for HOST (e.g. storage.example.com)
   --tunnel-name NAME    tunnel to create/reuse       (default storage-tunnel)
+  --gui                 set folder, storage limit and PIN in a web page
+  --quota-gb N          storage limit in GB          (default: no limit)
   --no-service          do not create systemd units; creates run.sh instead
   -h, --help
 USAGE
@@ -53,6 +57,8 @@ while [ $# -gt 0 ]; do
     --hostname)    HOSTNAME_="$2"; shift 2 ;;
     --tunnel-name) TUNNEL_NAME="$2"; shift 2 ;;
     --no-service)  NO_SERVICE=1; shift ;;
+    --gui)         GUI=1; shift ;;
+    --quota-gb)    QUOTA="$2"; shift 2 ;;
     -h|--help)     usage; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
@@ -127,6 +133,28 @@ STORAGE="$(sed -n 's/^STORAGE_ROOT=//p' "$ENV_FILE" | head -1)"
 mkdir -p "$STORAGE" "$INSTALL_DIR/backend/data"
 chown -R "$RUN_USER":"$(id -gn "$RUN_USER")" "$INSTALL_DIR" "$STORAGE"
 chmod 700 "$INSTALL_DIR/backend/data"
+
+CLI=("$INSTALL_DIR/venv/bin/python" "$INSTALL_DIR/backend/localstorage_cli.py")
+printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "${CLI[0]}" "${CLI[1]}" > /usr/local/bin/localstorage 2>/dev/null \
+  && chmod +x /usr/local/bin/localstorage || warn "could not create /usr/local/bin/localstorage"
+
+# First run: ask for the limit and PIN here, or in the browser with --gui.
+if [ ! -f "$INSTALL_DIR/backend/data/credentials.json" ]; then
+  if [ "$GUI" -eq 1 ]; then
+    say "Opening the setup page"
+    as_user "${CLI[@]}" setup --gui || die "setup was not completed"
+    PORT="$(sed -n 's/^PORT=//p' "$ENV_FILE" | head -1)"; PORT="${PORT:-8000}"
+    STORAGE="$(sed -n 's/^STORAGE_ROOT=//p' "$ENV_FILE" | head -1)"
+  elif [ -t 0 ]; then
+    as_user "${CLI[@]}" disks
+    [ -n "$QUOTA" ] || read -r -p "Storage limit in GB (Enter = no limit): " QUOTA
+    [ -n "$PIN" ] || read -r -p "PIN, 6 or more digits (Enter = random): " PIN
+  fi
+fi
+if [ -n "$QUOTA" ]; then
+  [[ "$QUOTA" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "the storage limit must be a number of GB"
+  as_user "${CLI[@]}" quota --set "$QUOTA" >/dev/null
+fi
 
 API_KEY=""
 if [ -f "$INSTALL_DIR/backend/data/credentials.json" ]; then
@@ -252,8 +280,11 @@ if [ -n "$API_KEY" ]; then
   echo " Enter these in the app's setup screen. They are shown ONCE:"
   echo "   API key    : $API_KEY"
   echo "   Login PIN  : $PIN"
+  echo
+  echo " Or scan this with the app:"
+  as_user env LOCALSTORAGE_API_KEY="$API_KEY" LOCALSTORAGE_PIN="$PIN" "${CLI[@]}" qr || true
 else
-  echo " (already paired - to re-pair: delete $INSTALL_DIR/backend/data/credentials.json and re-run)"
+  echo " Already paired. Connect another phone: sudo localstorage qr    New PIN: sudo localstorage change-pin"
 fi
 echo
 if [ "$NO_SERVICE" -eq 0 ]; then echo " Manage: systemctl status|restart|stop localstorage   logs: journalctl -u localstorage -f"; fi

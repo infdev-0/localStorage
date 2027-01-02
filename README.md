@@ -35,7 +35,17 @@ black-and-white Android app with a Rust sync engine.**
 | **Security** | Biometric lock, API key + PIN login, JWT sessions, login rate limiting, path-traversal-safe storage |
 | **Access** | LAN or the internet via Cloudflare Tunnel; the app picks the fastest route |
 
-## What's new in 3.3 (pre-release)
+## What's new in 4.0 (pre-release)
+
+- **QR code setup**, several servers, a folder picker per server and a **Backup** tab.
+- **Full-screen photo viewer**, AMOLED black theme, unlock during the splash.
+- **Offline changes** are kept and sent after reconnecting.
+- **Server:** guided setup with storage limit and PIN, `change-pin`, `qr`.
+- **One signing key** for all future APKs ([docs/SIGNING.md](docs/SIGNING.md)). Upgrading from 3.x needs one [uninstall and clean-up](docs/SERVER-INSTALL.md#removing-an-older-version).
+
+See [changelog.txt](changelog.txt) for the full list.
+
+## What's new in 3.3
 
 - **Animated start:** a splash where the logo builds itself from dots, turns into binary and dissolves into the lock screen.
 - **Guided setup:** the first screen has Windows, Linux and Termux server guides. Internet access is optional and can be added later in Settings.
@@ -97,23 +107,16 @@ cd server
 cd server && sudo ./install.sh
 ```
 
-The installer sets up Python, a service, the firewall rule, and pairing. It prints your
-**API key** and **PIN once**. Save them. More options: [server/README.md](server/README.md).
+The installer sets up Python, a service, the firewall rule, and pairing, and ends with a QR code. More options: [server/README.md](server/README.md).
 
 ### 2. Android app
 
 1. Download the latest `.apk` from the [Releases](../../releases) page and install it on your phone (allow "install unknown apps" when asked).
-2. Open the app and enter the API key, PIN and your server address (`http://<LAN-IP>:8000` or your tunnel URL).
+2. Open the app and scan the server's QR code (`localstorage qr`).
 
 ### 3. Updating an existing server
 
-```powershell
-# copy the new backend files over the old ones, then
-net stop StorageServer
-net start StorageServer
-```
-
-The new app needs the v2 + Documents backend (`/tree`, `/upload/session`, `/documents*`).
+Run the newer installer (Windows) or replace the program folder (Linux) and restart. Coming from 3.x, [clean up the old install](docs/SERVER-INSTALL.md#removing-an-older-version) first.
 
 ## Internet access without a paid domain
 

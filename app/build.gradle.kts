@@ -11,8 +11,8 @@ android {
         applicationId = "com.infdev.storageclient"
         minSdk = 26 // required for BiometricPrompt + EncryptedSharedPreferences
         targetSdk = 34
-        versionCode = 6
-        versionName = "3.3.0-pre1"
+        versionCode = 7
+        versionName = "4.0.0-pre1"
 
         // The Rust engine (engine/) is built for 64-bit ARM only: every current phone.
         ndk {
@@ -20,9 +20,25 @@ android {
         }
     }
 
+    // One permanent signing key, so a new APK installs over the old one.
+    // CI passes it in through environment variables; without them the local debug key is used.
+    val keystorePath = System.getenv("KEYSTORE_FILE")
+    signingConfigs {
+        if (!keystorePath.isNullOrBlank()) {
+            create("stable") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+    lint { checkReleaseBuilds = false }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("stable") ?: signingConfigs.getByName("debug")
         }
     }
 
@@ -59,6 +75,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     // Biometric auth
+    // QR scanner supplied by Google Play services: no camera permission, tiny APK cost.
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("androidx.biometric:biometric:1.1.0")
 
     // Encrypted local storage for the paired api_key / login_code

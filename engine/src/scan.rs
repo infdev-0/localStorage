@@ -220,7 +220,7 @@ pub fn reconcile(db: &Mutex<Db>, remote: &[RemoteFile], storage_root: &str, remo
             match by_path.get(rem.as_str()) {
                 Some(rf) => {
                     known.insert(rem);
-                    if state != db::SYNCED && (rf.size == size || !local) {
+                    if state != db::SYNCED && !(state == db::HELD && local) && (rf.size == size || !local) {
                         tx.execute("UPDATE media SET state=1,attempts=0,next_try=0 WHERE id=?1", [id])?;
                         marked += 1;
                     }

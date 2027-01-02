@@ -52,3 +52,7 @@ The API key and PIN are generated during install and **shown once**. Type them i
 
 `/tree` (one-call recursive listing, used by the app to avoid re-uploading after a reinstall),
 resumable chunked uploads (`/upload/session`), thumbnails (`/thumb`), streaming legacy `/upload`.
+
+## Connecting phones, PIN and storage limit
+
+`localstorage qr`, `localstorage change-pin` and `localstorage quota --set <GB>`; see [SERVER-INSTALL.md](../docs/SERVER-INSTALL.md). To remove an older install, use `cleanup-old.ps1` (Windows) or `cleanup-old.sh` (Linux, Termux).

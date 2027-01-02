@@ -10,7 +10,7 @@ a = Analysis(
     [backend + "/localstorage_cli.py"],
     pathex=[backend],
     hiddenimports=[
-        "main", "auth", "config", "storage", "uploads", "thumbs", "documents", "quota", "models",
+        "main", "auth", "config", "storage", "uploads", "thumbs", "documents", "quota", "models", "pairing", "setup_wizard", "segno",
         "uvicorn.logging", "uvicorn.loops.auto", "uvicorn.loops.asyncio",
         "uvicorn.protocols.http.auto", "uvicorn.protocols.http.h11_impl",
         "uvicorn.lifespan.on", "multipart", "anyio._backends._asyncio",

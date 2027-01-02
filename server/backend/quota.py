@@ -14,6 +14,7 @@ import time
 
 from fastapi import HTTPException
 
+import auth
 import config
 
 _SETTINGS = config.DATA_DIR / "settings.json"
@@ -45,6 +46,7 @@ def set_limit(limit_bytes: int | None) -> None:
     tmp = _SETTINGS.with_suffix(".tmp")
     tmp.write_text(json.dumps(s), encoding="utf-8")
     os.replace(tmp, _SETTINGS)
+    auth.keep_owner(_SETTINGS)
 
 
 def _walk_size() -> int:

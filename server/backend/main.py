@@ -116,24 +116,11 @@ async def upload_session_append(sid: str, offset: int, request: Request):
     return await uploads.append(sid, offset, request.stream())
 
 
-# ---- Storage quota ------------------------------------------------------------------------
-
-class QuotaRequest(BaseModel):
-    limit_gb: float | None = None  # null or 0 = unlimited
-
+# ---- Storage quota (read-only here: the limit is set on the server with `localstorage quota`) ----
 
 @app.get("/quota", dependencies=[Depends(auth.verify_token)])
 def get_quota():
     """used / limit / free (bytes). `free` already accounts for the real disk space."""
-    return quota.summary()
-
-
-@app.put("/quota", dependencies=[Depends(auth.verify_token)])
-def set_quota(body: QuotaRequest):
-    if body.limit_gb is not None and body.limit_gb < 0:
-        raise HTTPException(status_code=400, detail="Limit cannot be negative.")
-    quota.set_limit(int(body.limit_gb * 1024**3) if body.limit_gb else None)
-    quota.invalidate()
     return quota.summary()
 
 

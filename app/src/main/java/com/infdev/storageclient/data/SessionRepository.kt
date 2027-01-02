@@ -4,7 +4,8 @@ class SessionRepository(
     private val credentialStore: SecureCredentialStore,
     private val networkClient: NetworkClient
 ) {
-    private var sessionToken: String? = null
+    // One token per server, so switching servers never sends the wrong one.
+    private val tokens = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** True when the last login failed only because the server could not be reached (not bad credentials). */
     @Volatile var lastFailureWasOffline: Boolean = false
@@ -16,10 +17,11 @@ class SessionRepository(
      * for the rest of the app session. Never persisted to disk.
      */
     suspend fun login(): Result<Unit> {
-        val apiKey = credentialStore.getApiKey()
-        val loginCode = credentialStore.getLoginCode()
+        val server = credentialStore.profile()
+        val apiKey = server?.apiKey
+        val loginCode = server?.pin
 
-        if (apiKey == null || loginCode == null) {
+        if (server == null || apiKey == null || loginCode == null) {
             return Result.failure(IllegalStateException("Not paired yet - set up credentials first."))
         }
 
@@ -28,7 +30,7 @@ class SessionRepository(
             val response = api.login(LoginRequest(apiKey, loginCode))
             lastFailureWasOffline = false
             if (response.isSuccessful && response.body() != null) {
-                sessionToken = response.body()!!.access_token
+                tokens[server.id] = response.body()!!.access_token
                 Result.success(Unit)
             } else {
                 Result.failure(Exception("Login failed: ${response.code()} ${response.errorBody()?.string()}"))
@@ -40,11 +42,18 @@ class SessionRepository(
         }
     }
 
-    fun getBearerToken(): String? = sessionToken?.let { "Bearer $it" }
+    fun serverId(): String? = credentialStore.profile()?.id
 
-    fun isLoggedIn(): Boolean = sessionToken != null
+    fun getBearerToken(): String? = credentialStore.profile()?.let { tokens[it.id] }?.let { "Bearer $it" }
+
+    fun isLoggedIn(): Boolean = getBearerToken() != null
+
+    /** Forget the current server's token (after a 401, or when its details change). */
+    fun expire() {
+        credentialStore.profile()?.let { tokens.remove(it.id) }
+    }
 
     fun logout() {
-        sessionToken = null
+        tokens.clear()
     }
 }

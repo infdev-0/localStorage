@@ -6,8 +6,8 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MusicNote
@@ -25,7 +25,9 @@ import com.infdev.storageclient.data.FileRepository
 import com.infdev.storageclient.data.NetworkClient
 import com.infdev.storageclient.data.SecureCredentialStore
 import com.infdev.storageclient.ui.components.LocalhostLogo
+import com.infdev.storageclient.ui.components.ServerSwitcher
 import com.infdev.storageclient.ui.components.SyncStatusButton
+import com.infdev.storageclient.ui.components.connectionName
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -33,7 +35,8 @@ private enum class AppTab(val label: String) {
     Gallery("Gallery"),
     Music("Music"),
     Documents("Documents"),
-    Manage("Manage")
+    Manage("Manage"),
+    Backup("Backup")
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -43,13 +46,24 @@ fun MainAppScaffold(
     backupStateStore: BackupStateStore,
     networkClient: NetworkClient,
     credentialStore: SecureCredentialStore,
-    onLock: () -> Unit
+    onLock: () -> Unit,
+    onActiveChanged: () -> Unit
 ) {
     var showSettings by remember { mutableStateOf(false) }
+    var servers by remember { mutableStateOf(credentialStore.servers()) }
+    var activeId by remember { mutableStateOf(credentialStore.activeId()) }
+    var shownIds by remember { mutableStateOf(credentialStore.shownIds()) }
+    fun reloadServers() {
+        servers = credentialStore.servers()
+        activeId = credentialStore.activeId()
+        shownIds = credentialStore.shownIds()
+        onActiveChanged()
+    }
+    androidx.activity.compose.BackHandler(enabled = showSettings) { showSettings = false }
     val connectionType by networkClient.connectionType.collectAsState()
     // Remaining allotted storage, shown next to the connection label ("... · 120 GB free").
     var freeText by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(connectionType) {
+    LaunchedEffect(connectionType, activeId) {
         freeText = if (connectionType == ConnectionType.OFFLINE || connectionType == null) null
         else fileRepository.quota().getOrNull()?.let { formatStorageSize(it.free) + " free" }
     }
@@ -83,6 +97,7 @@ fun MainAppScaffold(
             AppTab.Music -> musicRefreshKey++
             AppTab.Documents -> documentsRefreshKey++
             AppTab.Manage -> manageRefreshKey++
+            AppTab.Backup -> {}
         }
     }
 
@@ -93,7 +108,7 @@ fun MainAppScaffold(
                     title = {
                         Column {
                             LocalhostLogo()
-                            ConnectionStatusLabel(connectionType, freeText)
+                            ConnectionStatusLabel(servers.firstOrNull { it.id == activeId }?.name, connectionType, freeText)
                         }
                     },
                     navigationIcon = {
@@ -108,14 +123,21 @@ fun MainAppScaffold(
                         }
                     },
                     actions = {
-                        // Lock icon, then the Cloud status icon directly to its right.
-                        IconButton(onClick = onLock) {
-                            Icon(Icons.Default.Lock, contentDescription = "Lock")
+                        ServerSwitcher(servers, activeId, shownIds) { active, shown ->
+                            val switched = active != activeId
+                            credentialStore.setActive(active)
+                            credentialStore.setShownIds(shown)
+                            activeId = active
+                            shownIds = shown
+                            if (switched) {
+                                onActiveChanged()
+                                scope.launch { networkClient.refreshConnectionStatus() }
+                            }
                         }
-                        SyncStatusButton(
-                            backupStateStore = backupStateStore,
-                            connectionType = connectionType
-                        )
+                        SyncStatusButton(connectionType) {
+                            showSettings = false
+                            scope.launch { pagerState.animateScrollToPage(AppTab.Backup.ordinal) }
+                        }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.background
@@ -151,12 +173,20 @@ fun MainAppScaffold(
     ) { padding ->
         Box(modifier = Modifier.padding(padding).fillMaxSize()) {
             if (showSettings) {
-                SettingsScreen(credentialStore = credentialStore, fileRepository = fileRepository)
+                SettingsScreen(
+                    credentialStore = credentialStore,
+                    fileRepository = fileRepository,
+                    onServersChanged = { reloadServers() },
+                    onLock = onLock
+                )
             } else {
                 // Horizontal swipe between tabs - the TabRow above stays in sync via pagerState.
                 HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+                    // Documents, Music and Manage belong to one server: rebuild them when it changes.
+                    key(activeId) {
                     when (AppTab.entries[page]) {
                         AppTab.Gallery -> GalleryScreen(
+                            shownIds = shownIds,
                             backupStateStore = backupStateStore,
                             fileRepository = fileRepository,
                             refreshKey = galleryRefreshKey,
@@ -179,6 +209,8 @@ fun MainAppScaffold(
                             refreshKey = manageRefreshKey,
                             onRefresh = { manageRefreshKey++ }
                         )
+                        AppTab.Backup -> BackupScreen()
+                    }
                     }
                 }
             }
@@ -187,13 +219,8 @@ fun MainAppScaffold(
 }
 
 @Composable
-private fun ConnectionStatusLabel(connectionType: ConnectionType?, freeText: String?) {
-    val label = when (connectionType) {
-        ConnectionType.LOCAL_WIFI -> "Connected via Local WiFi"
-        ConnectionType.INTERNET -> "Connected via Internet"
-        ConnectionType.OFFLINE -> "Offline · showing what's on this phone"
-        null -> "Connecting..."
-    }
+private fun ConnectionStatusLabel(serverName: String?, connectionType: ConnectionType?, freeText: String?) {
+    val label = (serverName?.let { "$it · " } ?: "") + connectionName(connectionType)
     val full = if (freeText != null) "$label · $freeText" else label
     // Quiet cross-fade when the status changes (connected <-> offline).
     androidx.compose.animation.Crossfade(targetState = full, animationSpec = androidx.compose.animation.core.tween(220), label = "status") { text ->
@@ -211,4 +238,5 @@ private fun iconFor(tab: AppTab) = when (tab) {
     AppTab.Music -> Icons.Outlined.MusicNote
     AppTab.Documents -> Icons.Outlined.Description
     AppTab.Manage -> Icons.Outlined.Folder
+    AppTab.Backup -> Icons.Outlined.CloudUpload
 }

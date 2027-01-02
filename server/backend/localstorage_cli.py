@@ -4,6 +4,10 @@ localstorage - command line for the localStorage server.
     localstorage init --storage D:\\Share --pin 123456 --quota-gb 200 --autostart --firewall
     localstorage serve                 run the server in this window (what autostart runs)
     localstorage start | stop | status
+    localstorage setup [--gui]            guided setup: folder, storage limit, PIN, QR code
+    localstorage qr [--url URL]           QR code to connect a phone
+    localstorage change-pin
+    localstorage disks                    free space per drive
     localstorage quota [--set GB | --unlimited]
     localstorage autostart enable [--boot] | disable | status
     localstorage firewall enable | disable
@@ -14,6 +18,7 @@ Run `init`, `autostart --boot` and `firewall` from an elevated prompt / with sud
 """
 
 import argparse
+import getpass
 import json
 import os
 import shutil
@@ -23,7 +28,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-VERSION = "3.3.0"
+VERSION = "4.0.0"
 FROZEN = getattr(sys, "frozen", False)
 TASK = "LocalStorageServer"
 UNIT = "localstorage.service"
@@ -156,23 +161,33 @@ def cmd_init(a) -> int:
     import auth
 
     key_note = ""
+    new_key = None
     if cfg.CREDENTIALS_FILE.exists() and not a.reset:
         print("Already paired. Use --reset to create a new API key and PIN.")
     else:
         if a.reset and cfg.CREDENTIALS_FILE.exists():
             cfg.CREDENTIALS_FILE.unlink()
         pin = a.pin or "".join(str(int.from_bytes(os.urandom(1), "big") % 10) for _ in range(6))
-        key = auth.pair(pin)
+        key = new_key = auth.pair(pin)
         text = f"API key : {key}\nPIN     : {pin}\n"
         if a.out:
             Path(a.out).write_text(
                 text + "\nSave these in the app, then DELETE this file.\n", encoding="utf-8"
             )
             key_note = f"Credentials written to {a.out} - delete it after saving them."
-        else:
-            print("\n" + text + "\nShown once. Save them now.\n")
+        elif not a.pair_page:
+            import pairing
+
+            link = pairing.payload(key, pin)
+            pairing.print_terminal(link)
+            print("\n" + text + f"Link    : {link}\n\nShown once. Save them now.\n")
         if key_note:
             print(key_note)
+    if a.pair_page and new_key:
+        import pairing
+
+        pairing.save_page(a.pair_page, pairing.payload(new_key, pin), new_key, pin)
+        print(f"Pairing page written to {a.pair_page} - delete it after pairing.")
     if a.firewall:
         cmd_firewall(argparse.Namespace(action="enable"))
     if a.autostart:
@@ -258,6 +273,74 @@ def cmd_quota(a) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- pairing -----------------
+
+def cmd_setup(a) -> int:
+    _config()
+    import setup_wizard
+
+    if a.gui:
+        return setup_wizard.run_web(_write_env, open_browser=not a.no_browser)
+    return setup_wizard.run_terminal(_write_env)
+
+
+def _ask_pin(prompt: str) -> str:
+    return os.getenv("LOCALSTORAGE_PIN") or getpass.getpass(prompt).strip()
+
+
+def cmd_qr(a) -> int:
+    _config()
+    import auth
+    import pairing
+
+    if not auth.is_paired():
+        print("Not set up yet. Run: localstorage setup")
+        return 1
+    pin = _ask_pin("Your PIN: ")
+    if not pairing.check_pin(pin):
+        print("Wrong PIN. To set a new one: localstorage change-pin")
+        return 1
+    url = a.url or os.getenv("PUBLIC_URL", "")
+    if a.url:
+        _write_env({"PUBLIC_URL": a.url})
+    key = os.getenv("LOCALSTORAGE_API_KEY") or pairing.new_device_key()
+    link = pairing.payload(key, pin, url, a.name or "")
+    if not pairing.lan_ips() and not url:
+        print("Warning: no network address found. Connect to your network and run this again.")
+    if a.out:
+        pairing.save_page(a.out, link, key, pin)
+        print(f"Saved to {a.out} - open it, scan, then delete it.")
+    else:
+        pairing.print_terminal(link)
+        print(f"\nAPI key : {key}\nLink    : {link}\n")
+    return 0
+
+
+def cmd_change_pin(a) -> int:
+    _config()
+    import pairing
+
+    pin = a.pin or _ask_pin("New PIN (6 or more digits): ")
+    if not a.pin and not os.getenv("LOCALSTORAGE_PIN") and getpass.getpass("Repeat it: ").strip() != pin:
+        print("The two PINs do not match.")
+        return 1
+    try:
+        pairing.change_pin(pin)
+    except (ValueError, RuntimeError) as e:
+        print(e)
+        return 1
+    print("PIN changed. Enter the new PIN in the app (Settings > Servers > Login details).")
+    return 0
+
+
+def cmd_disks(_a) -> int:
+    _config()
+    import setup_wizard
+
+    setup_wizard.print_drives()
+    return 0
+
+
 # ---------------------------------------------------------------- autostart ---------------
 
 def _run(cmd, **kw):
@@ -266,13 +349,15 @@ def _run(cmd, **kw):
 
 def _unit_text() -> str:
     exe = " ".join(f'"{c}"' for c in _self_cmd())
+    run_as = os.environ.get("SUDO_USER", "") if os.geteuid() == 0 else ""
+    user_line = f"User={run_as}\n" if run_as and run_as != "root" else ""
     return f"""[Unit]
 Description=localStorage server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart={exe} serve
+{user_line}ExecStart={exe} serve
 Restart=on-failure
 RestartSec=5
 Nice=10
@@ -353,6 +438,14 @@ def cmd_autostart(a) -> int:
         up = _unit_path()
         up.parent.mkdir(parents=True, exist_ok=True)
         up.write_text(_unit_text())
+        run_as = os.environ.get("SUDO_USER", "")
+        if os.geteuid() == 0 and run_as not in ("", "root"):
+            cfg = _config()
+            for path in [cfg.HOME, *cfg.HOME.rglob("*")]:  # settings and credentials only
+                if not path.is_relative_to(cfg.STORAGE_ROOT):
+                    shutil.chown(path, run_as)
+            if cfg.STORAGE_ROOT.stat().st_uid == 0:
+                shutil.chown(cfg.STORAGE_ROOT, run_as)
         sc = ["systemctl"] + ([] if os.geteuid() == 0 else ["--user"])
         _run(sc + ["daemon-reload"])
         r = _run(sc + ["enable", "--now", UNIT])
@@ -410,7 +503,24 @@ def main(argv=None) -> int:
     s.add_argument("--quota-gb", type=float); s.add_argument("--out", help="write key/PIN to this file")
     s.add_argument("--reset", action="store_true", help="create new credentials")
     s.add_argument("--autostart", action="store_true"); s.add_argument("--boot", action="store_true")
-    s.add_argument("--firewall", action="store_true"); s.set_defaults(fn=cmd_init)
+    s.add_argument("--firewall", action="store_true")
+    s.add_argument("--pair-page", help="write a page with the QR code"); s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("setup", help="guided setup with free space, storage limit, PIN and QR code")
+    s.add_argument("--gui", action="store_true", help="use a page in the web browser")
+    s.add_argument("--no-browser", action="store_true", help="with --gui: only print the address")
+    s.set_defaults(fn=cmd_setup)
+
+    s = sub.add_parser("qr", help="show a QR code to connect a phone")
+    s.add_argument("--url", help="internet address (optional, remembered)")
+    s.add_argument("--name", help="server name shown in the app")
+    s.add_argument("--out", help="save as a web page instead of drawing in the terminal")
+    s.set_defaults(fn=cmd_qr)
+
+    s = sub.add_parser("change-pin", help="set a new PIN")
+    s.add_argument("--pin", help="new PIN (omit to be asked)"); s.set_defaults(fn=cmd_change_pin)
+
+    sub.add_parser("disks", help="show free space per drive").set_defaults(fn=cmd_disks)
 
     sub.add_parser("start", help="start in the background").set_defaults(fn=cmd_start)
     sub.add_parser("stop", help="stop the background server").set_defaults(fn=cmd_stop)
@@ -430,7 +540,11 @@ def main(argv=None) -> int:
     s.add_argument("action", choices=["enable", "disable"]); s.set_defaults(fn=cmd_firewall)
 
     a = p.parse_args(argv)
-    return a.fn(a) or 0
+    try:
+        return a.fn(a) or 0
+    except PermissionError as e:
+        print(f"Permission denied: {e.filename}\nRun this as Administrator (Windows) or with sudo (Linux).")
+        return 1
 
 
 if __name__ == "__main__":
